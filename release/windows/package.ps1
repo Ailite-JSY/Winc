@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 $targets = @{
     'x86_64-pc-windows-msvc'  = @{ Platform = 'windows-x64'; WixArch = 'x64'; WatchTarget = 'x86_64-unknown-linux-musl' }
     'aarch64-pc-windows-msvc' = @{ Platform = 'windows-arm64'; WixArch = 'arm64'; WatchTarget = 'aarch64-unknown-linux-musl' }
+    'x86_64-pc-windows-gnu'   = @{ Platform = 'windows-x64'; WixArch = 'x64'; WatchTarget = 'x86_64-unknown-linux-musl' }
 }
 $targetInfo = $targets[$Target]
 if (-not $targetInfo) { throw "unsupported Windows target: $Target" }
