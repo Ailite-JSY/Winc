@@ -904,8 +904,26 @@ impl App {
         self.request_redraw();
     }
 
-    /// 向右（`Axis::Row`）或向下拆分前台窗格，新窗格打开当前标签。
+    /// 向右（`Axis::Row`）或向下拆分前台窗格：文件复制视图，终端在相同目录新建会话。
     pub(in crate::app) fn split_editor(&mut self, axis: Axis) {
+        if let Some(document) = self.editor.active().filter(|doc| doc.terminal) {
+            let Some(group) = self.editor_terminal_group(document.id) else {
+                return;
+            };
+            let Some((cwd, shell)) = self.terminal.group_shell_start(group) else {
+                return;
+            };
+            self.new_editor_terminal_at(
+                cwd,
+                shell,
+                TabDrop::Split {
+                    pane: self.editor.panes.focused,
+                    axis,
+                    before: false,
+                },
+            );
+            return;
+        }
         self.capture_panes();
         let old = self.editor.panes.focused;
         self.settle_editor_glide();
@@ -932,6 +950,26 @@ impl App {
             open(self);
             return;
         };
+        if !self.editor.panes.is_split() && self.editor.active().is_some_and(|doc| doc.terminal) {
+            let pane = self.editor.panes.focused;
+            let existing: Vec<_> = self.editor.tabs().iter().map(|doc| doc.id).collect();
+            open(self);
+            if let Some(document) = self.editor.active().map(|doc| doc.id)
+                && document != old_doc
+            {
+                self.drop_tabs(
+                    &[document],
+                    document,
+                    TabDrop::Split {
+                        pane,
+                        axis: Axis::Row,
+                        before: false,
+                    },
+                    existing.contains(&document),
+                );
+            }
+            return;
+        }
         let created = if self.editor.panes.is_split() {
             self.cycle_pane(true);
             false
@@ -952,7 +990,6 @@ impl App {
 
     /// 把当前标签移到新拆出的窗格，原窗格里不再有它；窗格里只有这一个标签时不动。
     pub(in crate::app) fn move_to_split(&mut self, axis: Axis) {
-        self.capture_panes();
         let old = self.editor.panes.focused;
         let Some(doc) = self.editor.active().map(|d| d.id) else {
             return;
@@ -960,9 +997,16 @@ impl App {
         if self.editor.tab_count() < 2 {
             return;
         }
-        self.split_editor(axis);
-        self.editor.remove_from_pane(old, doc);
-        self.relayout();
+        self.drop_tabs(
+            &[doc],
+            doc,
+            TabDrop::Split {
+                pane: old,
+                axis,
+                before: false,
+            },
+            false,
+        );
     }
 
     /// 合并全部窗格，标签都回到前台窗格。

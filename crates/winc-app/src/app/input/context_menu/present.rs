@@ -693,40 +693,28 @@ impl App {
                 );
                 let mut menu =
                     terminal_menu(tab.selection_range().is_some(), running, block, group);
-                if self.terminal.editor_at(self.terminal.group_at).is_some() {
-                    menu.retain(|entry| {
-                        !matches!(
-                            entry,
-                            MenuEntry::Item(
-                                MenuCommand::TerminalMaximize | MenuCommand::TerminalDock,
-                                _
-                            )
+                menu.retain(|entry| {
+                    !matches!(
+                        entry,
+                        MenuEntry::Item(
+                            MenuCommand::TerminalDock
+                                | MenuCommand::SplitTerminal
+                                | MenuCommand::MoveTerminalRight
+                                | MenuCommand::MoveTerminalDown
+                                | MenuCommand::MoveTerminalToDock(_)
+                                | MenuCommand::MoveTerminalToEditor,
+                            _
                         )
-                    });
-                    menu.dedup_by(|a, b| {
-                        matches!((a, b), (MenuEntry::Separator, MenuEntry::Separator))
-                    });
-                    for entry in &mut menu {
-                        if let MenuEntry::Item(MenuCommand::MoveTerminalToEditor, _) = entry {
-                            *entry = MenuEntry::Item(MenuCommand::MoveTerminalToPanel, true);
-                        }
-                    }
-                } else {
-                    // 两侧面板都在用时只移动单个终端，不再提供整个面板换位置。
-                    if self.terminal.other_dock_in_use() {
-                        menu.retain(|entry| {
-                            !matches!(entry, MenuEntry::Item(MenuCommand::TerminalDock, _))
-                        });
-                    }
-                    if let Some(at) = menu.iter().position(|entry| {
-                        matches!(entry, MenuEntry::Item(MenuCommand::MoveTerminalToEditor, _))
-                    }) {
-                        menu.insert(
-                            at,
-                            MenuEntry::Item(MenuCommand::MoveTerminalToDock(!group.0), true),
-                        );
-                    }
-                }
+                    )
+                });
+                menu.extend([
+                    MenuEntry::Separator,
+                    MenuEntry::Item(MenuCommand::SplitRight, true),
+                    MenuEntry::Item(MenuCommand::SplitDown, true),
+                ]);
+                menu.dedup_by(|a, b| {
+                    matches!((a, b), (MenuEntry::Separator, MenuEntry::Separator))
+                });
                 menu
             }
             &MenuTarget::Diff(id, right) => {
@@ -800,7 +788,6 @@ impl App {
                     menu.extend([
                         MenuEntry::Separator,
                         MenuEntry::Item(MenuCommand::RenameTerminal, true),
-                        MenuEntry::Item(MenuCommand::MoveTerminalToPanel, true),
                     ]);
                 }
                 if doc.can_lock() && doc.shows_text() {

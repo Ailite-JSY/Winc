@@ -296,6 +296,9 @@ pub(super) const COMMON: &[PresetRow] = &[
     // 两套方案在 macOS 上都用 ⌃⌘F，与菜单栏「窗口」菜单中的「进入全屏幕」相同。Windows、Linux
     // 上只有 VS Code 方案用 F11，IDEA 方案的 F11 是书签（见 `ToggleBookmark`）。
     row(ToggleFullScreen, Global, &["ctrl+cmd+f"], &[]),
+    // 切分窗格：编辑器和终端共用同一棵窗格树，任何键位方案下都可左右、上下切分。
+    row(SplitRight, Global, &["cmd+\\"], &["ctrl+\\"]),
+    row(SplitDown, Global, &["alt+cmd+\\"], &["ctrl+alt+\\"]),
 ];
 
 /// 共用的键在 Linux 上与 Windows 不同的部分。
@@ -867,8 +870,6 @@ pub(super) const VSCODE: &[PresetRow] = &[
     row(CloseWindow, Global, &["shift+cmd+w"], &["ctrl+shift+w"]),
     row(CloseOtherTabs, Global, &["alt+cmd+t"], &[]),
     row(CloseAllTabs, Global, &["cmd+k cmd+w"], &["ctrl+k ctrl+w"]),
-    row(SplitRight, Global, &["cmd+\\"], &["ctrl+\\"]),
-    row(SplitDown, Global, &["cmd+k cmd+\\"], &["ctrl+k ctrl+\\"]),
     row(
         NextPane,
         Global,

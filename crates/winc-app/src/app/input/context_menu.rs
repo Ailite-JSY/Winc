@@ -835,8 +835,6 @@ pub enum MenuCommand {
     MoveTerminalToDock(bool),
     /// 把终端标签移到编辑区。
     MoveTerminalToEditor,
-    /// 把编辑区里的终端标签移回终端面板。
-    MoveTerminalToPanel,
     /// 终端标签：改名字。
     RenameTerminal,
     CloseTerminal,
@@ -957,7 +955,6 @@ impl MenuCommand {
             }
             MenuCommand::MoveTerminalToDock(_) => Action::MoveTerminalToOtherDock,
             MenuCommand::MoveTerminalToEditor => Action::MoveTerminalToEditor,
-            MenuCommand::MoveTerminalToPanel => Action::MoveTerminalToPanel,
             MenuCommand::RenameTerminal => Action::RenameTerminal,
             MenuCommand::CloseTerminal => Action::CloseTerminal,
             MenuCommand::DiffCopyToLeft => Action::DiffCopyToLeft,

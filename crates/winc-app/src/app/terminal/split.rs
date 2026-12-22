@@ -56,6 +56,27 @@ pub(crate) fn pane_cards(card: Rect, shares: &[f32], column: bool) -> Vec<Rect> 
         .collect()
 }
 
+impl TerminalPanel {
+    /// The active shell's start settings, including an editor terminal still waiting for its PTY.
+    pub(in crate::app) fn group_shell_start(
+        &self,
+        group: usize,
+    ) -> Option<(Vec<u8>, Option<String>)> {
+        let active = if group == self.group_at {
+            self.active
+        } else {
+            self.groups.get(group)?.active
+        };
+        if let Some(tab) = self.group_tabs(group).get(active) {
+            return Some((tab.cwd.clone(), tab.shell.clone()));
+        }
+        self.want.iter().enumerate().find_map(|(i, cwd)| {
+            (self.want_groups.get(i).copied().unwrap_or(self.group_at) == group)
+                .then(|| (cwd.clone(), self.want_shells.get(i).cloned().flatten()))
+        })
+    }
+}
+
 impl App {
     /// 当前标签各终端之间的分隔线；没有拆分时为空。
     pub(crate) fn terminal_pane_dividers(&self) -> Vec<Rect> {
@@ -264,6 +285,10 @@ impl App {
     /// 前台换成当前标签里的下一个（`forward`）或上一个终端；到了一端时分栏的进相邻一栏，没有分栏
     /// 的回到另一端。
     pub(in crate::app) fn cycle_terminal_pane(&mut self, forward: bool) {
+        if self.terminal_in_editor() {
+            self.cycle_pane(forward);
+            return;
+        }
         let Some(tab) = self.terminal.tab() else {
             return;
         };
@@ -305,6 +330,10 @@ impl App {
 
     /// 拆分当前的终端标签：新终端在当前终端的目录里启动，排在它后面；没有终端时新建一个。
     pub(in crate::app) fn split_terminal(&mut self) {
+        if self.terminal_in_editor() {
+            self.split_editor(winc_editor::panes::Axis::Row);
+            return;
+        }
         let Some(tab) = self.terminal.tab().filter(|t| t.ended.is_none()) else {
             return self.new_terminal_tab();
         };

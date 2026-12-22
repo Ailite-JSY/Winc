@@ -307,10 +307,14 @@ impl App {
         let t = &mut self.terminal;
         if t.crashed {
             t.crashed = false;
-            // 重开以后还看着原来看的那一个，各标签回到原来的那一栏。运行配置的标签不重开，
-            // 程序由用户决定是否再次运行。
+            // Keep existing run output/documents, but restart only interactive shells.
             let focused = t.tab().map(|tab| tab.id);
-            let (mut wanted, mut columns, mut active) = (Vec::new(), Vec::new(), 0);
+            let active = t
+                .all_tabs()
+                .flat_map(TermTab::split_order)
+                .position(|tab| Some(tab.id) == focused)
+                .unwrap_or(0);
+            let (mut wanted, mut columns) = (Vec::new(), Vec::new());
             for at in 0..t.group_count() {
                 let tabs = match t.groups.get_mut(at) {
                     Some(group) if at != t.group_at => {
@@ -319,29 +323,55 @@ impl App {
                     }
                     _ => std::mem::take(&mut t.tabs),
                 };
-                for tab in tabs.into_iter().filter(|tab| tab.run.is_none()) {
-                    if Some(tab.id) == focused {
-                        active = wanted.len();
+                let mut runs = Vec::new();
+                for mut tab in tabs {
+                    if tab.run.is_some() {
+                        tab.ended = Some(TabEnd::Disconnected);
+                        runs.push(tab);
+                        continue;
                     }
-                    columns.push(at);
-                    wanted.push(tab);
+                    for pane in tab.split_order() {
+                        columns.push(at);
+                        wanted.push((pane.cwd.clone(), pane.name.clone(), pane.shell.clone()));
+                    }
+                }
+                if at == t.group_at {
+                    t.tabs = runs;
+                } else {
+                    t.groups[at].tabs = runs;
                 }
             }
+            let pending = std::mem::take(&mut t.want);
+            let pending_groups = std::mem::take(&mut t.want_groups);
+            let pending_names = std::mem::take(&mut t.want_names);
+            let pending_shells = std::mem::take(&mut t.want_shells);
+            let pending_outputs = std::mem::take(&mut t.want_outputs);
+            let pending_intos = std::mem::take(&mut t.want_into);
+            let pending_editors = std::mem::take(&mut t.want_editor);
             t.want_active = Some(active);
-            t.want_names = wanted.iter().map(|tab| tab.name.clone()).collect();
-            t.want_shells = wanted.iter().map(|tab| tab.shell.clone()).collect();
+            t.want_names = wanted.iter().map(|(_, name, _)| name.clone()).collect();
+            t.want_shells = wanted.iter().map(|(_, _, shell)| shell.clone()).collect();
             // 辅助进程意外退出时没来得及保存：重开的终端另起文件名，不写回旧的输出。
             t.want_outputs.clear();
             t.want_into.clear();
             t.want_editor.clear();
-            t.want_groups = if t.groups.is_empty() {
-                Vec::new()
-            } else {
-                columns
-            };
-            t.want = wanted.into_iter().map(|tab| tab.cwd).collect();
-            if t.want.is_empty() {
-                t.want.push(Vec::new());
+            t.want_groups = columns;
+            t.want = wanted.into_iter().map(|(cwd, _, _)| cwd).collect();
+            for (i, cwd) in pending.into_iter().enumerate() {
+                t.want_groups
+                    .push(pending_groups.get(i).copied().unwrap_or(t.group_at));
+                t.want_names
+                    .push(pending_names.get(i).cloned().unwrap_or_default());
+                t.want_shells.push(pending_shells.get(i).cloned().flatten());
+                t.want_outputs.resize(t.want.len(), String::new());
+                t.want_outputs
+                    .push(pending_outputs.get(i).cloned().unwrap_or_default());
+                t.want_into.resize(t.want.len(), None);
+                t.want_into.push(pending_intos.get(i).copied().flatten());
+                t.want_editor.resize(t.want.len(), None);
+                t.want_editor
+                    .push(pending_editors.get(i).copied().flatten());
+                t.want.push(cwd);
             }
             t.active = 0;
             self.start_terminal();
@@ -381,9 +411,7 @@ impl App {
         }
     }
 
-    /// 关掉终端模块：辅助进程连同里面的 shell 一起结束，面板收起。
-    ///
-    /// 保留面板高度和检测到的 shell；后者与面板无关，设置中的「默认 Shell」菜单仍需列出。
+    /// Stop terminal sessions without removing auxiliary dock state or detected shells.
     pub(crate) fn stop_terminal(&mut self) {
         self.clear_run_problems();
         let documents: Vec<_> = self
@@ -393,7 +421,11 @@ impl App {
             .filter_map(|group| group.editor)
             .collect();
         self.terminal = TerminalPanel {
+            primary: std::mem::take(&mut self.terminal.primary),
+            other: std::mem::take(&mut self.terminal.other),
             height: self.terminal.height,
+            width: self.terminal.width,
+            list_width: self.terminal.list_width,
             shells: std::mem::take(&mut self.terminal.shells),
             shells_detected: self.terminal.shells_detected,
             ..TerminalPanel::default()
@@ -404,6 +436,7 @@ impl App {
         if self.focus.in_terminal() {
             self.set_focus(Focus::Editor);
         }
+        self.ensure_open_aux_dock_groups();
         self.relayout();
         self.request_redraw();
     }
@@ -501,7 +534,8 @@ impl App {
     pub(in crate::app) fn sync_terminal(&mut self) {
         let shown = (0..self.terminal.group_count()).any(|at| self.terminal_group_laid_out(at));
         // 编辑区有终端、或要在编辑区新建终端时，面板收起也要建标签。
-        let editor_waiting = !self.terminal.want.is_empty()
+        let editor_waiting = (!self.terminal.want.is_empty()
+            || !self.terminal.run_queue.is_empty())
             && (self
                 .terminal
                 .groups
@@ -724,13 +758,19 @@ impl App {
         }
         let mut replaced = Vec::new();
         if t.error.is_none() {
-            let group = t.last_dock_group(Dock::Primary).unwrap_or(0);
-            let (size, slack) = geometry
-                .get(group)
-                .copied()
-                .flatten()
-                .unwrap_or((size, slack));
             for mut start in std::mem::take(&mut t.run_queue) {
+                let Some(group) = t
+                    .groups
+                    .iter()
+                    .position(|group| group.editor == Some(start.document))
+                else {
+                    continue;
+                };
+                let (size, slack) = geometry
+                    .get(group)
+                    .copied()
+                    .flatten()
+                    .unwrap_or((size, slack));
                 // 本地配置里的显式设置优先，远端配置只影响远端的命令。
                 let vars = &start.entry.config.env;
                 if !vars.iter().any(|(key, _)| key == "SSH_AUTH_SOCK")
@@ -757,8 +797,20 @@ impl App {
                 let mut tab = TermTab::new(id, size);
                 tab.slack = slack;
                 tab.name = start.label;
+                tab.cwd = os_bytes(start.entry.working_directory().as_os_str());
+                let host = winc_backend::locate(&bytes_path(&tab.cwd)).map(|at| at.target);
+                tab.set_host_shown(host.is_some() && host != open_host);
+                tab.set_remote_target(host);
                 tab.run = Some(start.entry);
-                t.place_tab(group, tab, None);
+                // Reruns temporarily keep both sessions until retire_run_tabs swaps them.
+                let (tabs, active) = if group == t.group_at {
+                    (&mut t.tabs, &mut t.active)
+                } else {
+                    let group = &mut t.groups[group];
+                    (&mut group.tabs, &mut group.active)
+                };
+                tabs.push(tab);
+                *active = tabs.len() - 1;
                 t.focus_sent = false;
                 replaced.extend(start.replaces.map(|old| (id, old)));
             }

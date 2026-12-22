@@ -963,16 +963,20 @@ impl App {
             MenuCommand::SelectAll => self.terminal_select_all(),
             MenuCommand::TerminalFind => self.open_terminal_find(),
             MenuCommand::TerminalClear => self.clear_terminal(),
+            MenuCommand::TerminalMaximize if self.terminal_in_editor() => {
+                self.toggle_expanded_pane();
+            }
             MenuCommand::TerminalMaximize => self.toggle_terminal_maximized(),
             MenuCommand::TerminalDock => self.toggle_terminal_position(),
             MenuCommand::NewTerminal => self.new_terminal_tab(),
             MenuCommand::SplitTerminal => self.split_terminal(),
+            MenuCommand::SplitRight => self.split_editor(Axis::Row),
+            MenuCommand::SplitDown => self.split_editor(Axis::Column),
             MenuCommand::MoveTerminalRight | MenuCommand::MoveTerminalDown => {
                 self.move_terminal_to_new_group();
             }
             MenuCommand::MoveTerminalToDock(_) => self.move_terminal_to_other_dock(),
             MenuCommand::MoveTerminalToEditor => self.move_terminal_to_editor(),
-            MenuCommand::MoveTerminalToPanel => self.move_terminal_to_panel(),
             MenuCommand::CloseTerminal => self.close_terminal_pane(),
             _ => {}
         }
@@ -1047,21 +1051,14 @@ impl App {
     }
 
     fn run_tab_command(&mut self, command: MenuCommand, id: DocumentId) {
-        if self.editor.document(id).is_some_and(|doc| doc.terminal) {
-            match command {
-                MenuCommand::MoveTerminalToPanel => {
-                    self.move_editor_terminal_to_panel(id);
-                    return;
-                }
-                MenuCommand::RenameTerminal => {
-                    self.focus_editor_terminal_document(id);
-                    if self.activate_editor_terminal() {
-                        self.open_terminal_rename(self.terminal.active);
-                    }
-                    return;
-                }
-                _ => {}
+        if self.editor.document(id).is_some_and(|doc| doc.terminal)
+            && command == MenuCommand::RenameTerminal
+        {
+            self.focus_editor_terminal_document(id);
+            if self.activate_editor_terminal() {
+                self.open_terminal_rename(self.terminal.active);
             }
+            return;
         }
         let Some(index) = self.tab_index(id) else {
             return;

@@ -1,4 +1,4 @@
-//! 终端与编辑器标签之间的移动：会话仍由终端分栏持有，编辑器只管理标签和窗格的位置。
+//! Terminal documents live in the common editor pane tree; groups own their PTY sessions.
 
 use winc_editor::DocumentId;
 
@@ -69,11 +69,6 @@ impl App {
             body
         };
         lifted(body)
-    }
-
-    /// 返回当前窗格中新的编辑器终端的网格大小（见 [`App::grid_size`]）。
-    fn editor_terminal_size(&self) -> Size {
-        self.grid_size(lifted(self.layout.editor))
     }
 
     /// 鼠标位于某个可见终端的内容或面板标签栏上。
@@ -173,20 +168,12 @@ impl App {
         true
     }
 
-    /// 离开编辑器终端时释放该终端的焦点；有停靠栏时换回上一次使用的面板上下文。
+    /// Release terminal focus without losing the most recently used terminal document.
     pub(in crate::app) fn leave_editor_terminal(&mut self) {
         if !self.terminal_in_editor() {
             return;
         }
         self.blur_terminal_tab();
-        let panel = self
-            .terminal
-            .panel_groups()
-            .find(|&at| at == self.terminal.panel_at)
-            .or_else(|| self.terminal.panel_groups().next());
-        if let Some(at) = panel {
-            self.rotate_terminal_group(at);
-        }
     }
 
     /// 激活指定的编辑器终端及其所属窗格，不把会话复制到别的窗格。
@@ -206,11 +193,6 @@ impl App {
         if let Some(index) = self.editor.index_of(document) {
             self.activate_tab(index);
         }
-    }
-
-    /// 保证默认面板有停靠栏，返回上一次使用的栏；只有编辑器终端时新加一个空的面板栏。
-    pub(in crate::app) fn ensure_terminal_panel_group(&mut self) -> usize {
-        self.ensure_terminal_dock_group(Dock::Primary)
     }
 
     /// 保证面板 `dock` 有停靠栏，返回其中上一次使用的栏；没有时新加一个空栏。
@@ -249,36 +231,75 @@ impl App {
         self.move_terminal_tab_to_editor(id, drop);
     }
 
-    /// 在当前编辑器窗格新建一个终端标签，`shell` 为 `None` 时用默认 shell；不打开终端面板。
-    ///
-    /// 新终端排进待建的队列，辅助进程建好后从面板的栏移到编辑区（见 `App::sync_terminal`）。
+    /// Create a terminal tab in the focused editor pane using the default start directory.
     pub(in crate::app) fn new_editor_terminal(&mut self, shell: Option<String>) {
+        let drop = TabDrop::Into {
+            pane: self.editor.panes.focused,
+            at: None,
+        };
+        self.new_editor_terminal_at(Vec::new(), shell, drop);
+    }
+
+    /// Queue a shell after creating its document and placing it in the common pane tree.
+    pub(in crate::app) fn new_editor_terminal_at(
+        &mut self,
+        cwd: Vec<u8>,
+        shell: Option<String>,
+        drop: TabDrop,
+    ) {
         if !self.terminal_enabled() {
             return;
         }
         if self.terminal.crashed {
             self.restart_terminal_tab();
         }
-        let drop = TabDrop::Into {
-            pane: self.editor.panes.focused,
-            at: None,
+        // Resolve this while the source file is still active (multi-root workspaces).
+        let cwd = if cwd.is_empty() {
+            self.terminal_start_dir()
+        } else {
+            cwd
         };
-        let group = self.ensure_terminal_panel_group();
-        let size = self.editor_terminal_size();
+        self.make_room_for_editor();
+        self.finish_terminal_rename(true);
+        let document = self.create_terminal_editor_document(t!("terminal-tab-default-name"));
+        let group = self.terminal.groups.len() - 1;
         let t = &mut self.terminal;
         t.want_shells.resize(t.want.len(), None);
         t.want_shells.push(shell);
         t.want_into.resize(t.want.len(), None);
         t.want_into.push(None);
         t.want_editor.resize(t.want.len(), None);
-        t.want_editor.push(Some((drop, size)));
+        t.want_editor.push(None);
         t.want_groups.resize(t.want.len(), t.group_at);
         t.want_groups.push(group);
-        t.want.push(Vec::new());
+        t.want_names.resize(t.want.len(), String::new());
+        t.want_names.push(String::new());
+        t.want_outputs.resize(t.want.len(), String::new());
+        t.want_outputs.push(String::new());
+        t.want.push(cwd);
         t.want_active = None;
+        // Placement may relayout/spawn, so the queue must already own the empty group.
+        self.place_terminal_editor_document(document, drop);
+        self.activate_editor_terminal();
         self.start_terminal();
         self.relayout();
+        self.remember_session();
         self.request_redraw();
+    }
+
+    /// Allocate a document and its empty session group; queue its work before relayout.
+    pub(super) fn create_terminal_editor_document(&mut self, title: &str) -> DocumentId {
+        let index = self.editor.new_terminal(title);
+        let document = self.editor.documents[index].id;
+        if self.terminal.groups.is_empty() {
+            self.terminal.groups.push(TermGroup::empty(1.0));
+        }
+        self.terminal.groups.push(TermGroup {
+            editor: Some(document),
+            shown: true,
+            ..TermGroup::empty(1.0)
+        });
+        document
     }
 
     /// 把面板标签 `id` 放进指定编辑器窗格或边缘拆分目标，不发送关闭或新建 shell 的消息。
@@ -323,7 +344,7 @@ impl App {
 
     /// 把刚建的终端标签 `document` 放到 `drop` 指定的位置并切换过去：放进当前窗格时挪到指定的
     /// 序号，其余（其他窗格、边缘拆分）与拖动文件标签相同。
-    fn place_terminal_editor_document(&mut self, document: DocumentId, drop: TabDrop) {
+    pub(super) fn place_terminal_editor_document(&mut self, document: DocumentId, drop: TabDrop) {
         match drop {
             TabDrop::Into { pane, at } if pane == self.editor.panes.focused => {
                 if let (Some(index), Some(at)) = (self.editor.index_of(document), at) {
@@ -338,7 +359,7 @@ impl App {
         }
     }
 
-    /// 将当前编辑器终端移回面板。
+    /// Legacy dock commands no longer move terminal documents out of the pane tree.
     pub(in crate::app) fn move_terminal_to_panel(&mut self) {
         let document = self
             .editor
@@ -351,49 +372,23 @@ impl App {
         }
     }
 
-    /// 将编辑器标签 `document` 的终端移回上一次使用的面板栏。
+    /// Retained for existing menu callers; terminal documents cannot be docked.
     pub(in crate::app) fn move_editor_terminal_to_panel(&mut self, document: DocumentId) {
-        let group = self.ensure_terminal_panel_group();
-        self.move_editor_terminal_tab_to_panel(document, GroupDrop::Into { group, at: None });
+        self.move_editor_terminal_tab_to_panel(
+            document,
+            GroupDrop::Into {
+                group: self.terminal.group_at,
+                at: None,
+            },
+        );
     }
 
-    /// 将编辑器终端放进面板中的标签位置或新拆出的栏，移除标签但不关闭会话。
+    /// Dock drop targets are disabled; retain this endpoint until callers are removed.
     pub(in crate::app) fn move_editor_terminal_tab_to_panel(
         &mut self,
-        document: DocumentId,
-        drop: GroupDrop,
+        _document: DocumentId,
+        _drop: GroupDrop,
     ) {
-        let Some(from) = self.editor_terminal_group(document) else {
-            return;
-        };
-        self.finish_terminal_rename(true);
-        let tab = self.with_terminal_group(from, |app| {
-            app.blur_terminal_tab();
-            (!app.terminal.tabs.is_empty()).then(|| app.terminal.tabs.remove(0))
-        });
-        let Some(tab) = tab else { return };
-        self.terminal.groups[from].editor = None;
-        self.terminal.groups[from].shown = false;
-        self.detach_terminal_editor_document(document);
-        let (to, slot) = match drop {
-            GroupDrop::Into { group, at } => (group, at),
-            GroupDrop::New(at, dock) => {
-                self.terminal.insert_group(at, dock);
-                (at.min(self.terminal.groups.len() - 1), None)
-            }
-        };
-        self.terminal.place_tab(to, tab, slot);
-        self.rotate_terminal_group(to);
-        self.tidy_terminal_groups();
-        let dock = self.terminal.group_dock(self.terminal.group_at);
-        self.reveal_terminal_dock(dock);
-        self.set_dock_open(dock, true);
-        self.terminal.drag_opened = false;
-        self.set_focus(Focus::Terminal);
-        self.terminal_activated();
-        self.relayout();
-        self.remember_session();
-        self.request_redraw();
     }
 
     /// 去掉终端的编辑器标签及空窗格；调用前会话已经移走或结束，不发送 PTY 消息。
@@ -409,6 +404,9 @@ impl App {
         let Some(at) = self.editor_terminal_group(document) else {
             return;
         };
+        self.terminal
+            .run_queue
+            .retain(|start| start.document != document);
         self.terminal.cancel_group_wants(at);
         let ids = self.with_terminal_group(at, |app| {
             let all: Vec<(u16, bool)> = (app.terminal.tabs.iter().flat_map(TermTab::panes))
@@ -433,7 +431,10 @@ impl App {
             self.forget_terminal_tab(id);
         }
         self.tidy_terminal_groups();
-        if self.terminal.tab_count() == 0 && self.terminal.want.is_empty() {
+        if self.terminal.tab_count() == 0
+            && self.terminal.want.is_empty()
+            && self.terminal.run_queue.is_empty()
+        {
             self.terminal.client = None;
             self.terminal.ready = false;
             self.terminal.crashed = false;
@@ -496,47 +497,16 @@ impl App {
         }
     }
 
-    /// 只有终端标签的拖动才能放进终端面板，文件标签继续使用编辑器的放置目标。
+    /// Terminal documents use only editor tab/pane drop targets.
     pub(crate) fn editor_terminal_panel_drop(
         &self,
-        documents: &[DocumentId],
+        _documents: &[DocumentId],
     ) -> Option<(GroupDrop, Rect)> {
-        if documents.is_empty()
-            || !documents
-                .iter()
-                .all(|id| self.editor.document(*id).is_some_and(|doc| doc.terminal))
-        {
-            return None;
-        }
-        self.terminal_panel_drop_at(self.pointer.mouse, None)
+        None
     }
 
-    /// 拖动编辑器终端到窗口底边时临时展开面板，允许把最后一个终端直接拖回。
-    pub(in crate::app) fn reveal_terminal_drag_panel(&mut self, documents: &[DocumentId]) {
-        if self.terminal.primary.open
-            || documents.is_empty()
-            || !documents
-                .iter()
-                .all(|id| self.editor.document(*id).is_some_and(|doc| doc.terminal))
-        {
-            return;
-        }
-        let (x, y) = self.pointer.mouse;
-        let edge = Rect::new(
-            self.layout.editor.x,
-            self.layout.editor.bottom() - 24.0,
-            self.layout.editor.w,
-            24.0,
-        );
-        if !edge.contains(x, y) {
-            return;
-        }
-        self.ensure_terminal_panel_group();
-        self.set_terminal_open(true);
-        self.terminal.primary.motion = None;
-        self.terminal.drag_opened = true;
-        self.relayout();
-    }
+    /// Dragging a terminal must not reveal an auxiliary dock as a destination.
+    pub(in crate::app) fn reveal_terminal_drag_panel(&mut self, _documents: &[DocumentId]) {}
 
     /// 未把终端放回临时展开的空面板时恢复原来的收起状态。
     pub(in crate::app) fn finish_terminal_drag_panel(&mut self) {

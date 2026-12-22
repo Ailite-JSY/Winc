@@ -1,4 +1,5 @@
-//! 终端现场：保存工作目录、标签位置、面板状态和最近输出的文件名，恢复时重新启动 shell。
+//! Terminal sessions retain cwd, shell, output and mixed editor-tab placement.
+//! Legacy dock sessions are migrated to editor documents before their shells start.
 
 use super::*;
 use winc_config::{Session, TerminalEditor};
@@ -43,6 +44,9 @@ impl App {
         for (i, cwd) in t.want.iter().enumerate() {
             let at = t.want_groups.get(i).copied().unwrap_or(t.group_at);
             if let Some(column) = columns.get_mut(at) {
+                if t.tab().is_none() && at == t.group_at {
+                    active = Some((at, column.len()));
+                }
                 column.push(SavedShell {
                     cwd: bytes_path(cwd),
                     name: t.want_names.get(i).cloned().unwrap_or_default(),
@@ -130,7 +134,7 @@ impl App {
 
     /// 打开目录时按现场重开上次的终端标签，各在原来的目录里，先写回上次的输出（程序不恢复）。
     ///
-    /// 已有 shell 时不动；面板保存时等打开面板再建，编辑器中的 shell 立即恢复。
+    /// Existing or pending shells are untouched; restored shells always own editor tabs.
     pub(in crate::app) fn restore_terminal(&mut self, session: &TerminalSession) {
         let root = self.editor.root().map(PathBuf::from);
         let enabled = self.config.terminal_enabled.unwrap_or(false);
@@ -138,6 +142,7 @@ impl App {
             || self.config.terminal_restore_session == Some(false)
             || self.terminal.tab_count() > 0
             || !self.terminal.want.is_empty()
+            || !self.terminal.run_queue.is_empty()
         {
             return;
         }
@@ -218,65 +223,82 @@ impl App {
             })
             .collect();
         t.want_active = Some(session.active);
-        // 分栏：先放好各栏，标签建出来时放进各自那一栏。
+        // Existing editor markers preserve mixed tab positions. Legacy dock groups get
+        // one document per shell, including sessions whose dock was saved closed.
         t.groups.clear();
         t.group_at = 0;
         t.panel_at = 0;
         t.want_groups.clear();
-        if session.groups.len() > 1
-            || session
-                .groups
-                .iter()
-                .any(|g| g.editor.is_some() || g.other_dock)
-        {
-            for (at, group) in session.groups.iter().enumerate() {
-                // 正在用的一栏的标签在 `tabs` 里，这里仍记该栏原来的份额和编辑器标签。
-                let mut restored = groups::TermGroup::empty(group.share);
-                restored.editor = markers.get(at).copied().flatten();
-                if restored.editor.is_none() && group.other_dock {
-                    restored.dock = Dock::Other;
+        t.want_into.clear();
+        t.want_editor.clear();
+        let previous = self.editor.active().map(|doc| doc.id);
+        let mut migrated_active = None;
+        let mut offset = 0;
+        for (at, group) in session.groups.iter().enumerate() {
+            let count = group.tabs.min(session.tabs.len().saturating_sub(offset));
+            let document = group
+                .editor
+                .and_then(|_| markers.get(at).copied().flatten())
+                .filter(|id| self.editor.document(*id).is_some_and(|doc| doc.terminal));
+            if let Some(document) = document {
+                let index = self.terminal.groups.len();
+                self.terminal.groups.push(groups::TermGroup {
+                    editor: Some(document),
+                    ..groups::TermGroup::empty(group.share)
+                });
+                self.terminal
+                    .want_groups
+                    .extend(std::iter::repeat_n(index, count));
+            } else {
+                for shell in offset..offset + count {
+                    let name = session
+                        .names
+                        .get(shell)
+                        .filter(|name| !name.is_empty())
+                        .map_or(t!("terminal-tab-default-name"), String::as_str);
+                    let index = self.editor.new_terminal(name);
+                    let document = self.editor.documents[index].id;
+                    let group = self.terminal.groups.len();
+                    self.terminal.groups.push(groups::TermGroup {
+                        editor: Some(document),
+                        ..groups::TermGroup::empty(1.0)
+                    });
+                    self.terminal.want_groups.push(group);
+                    if shell == session.active {
+                        migrated_active = Some(document);
+                    }
                 }
-                t.groups.push(restored);
-                t.want_groups.extend(std::iter::repeat_n(at, group.tabs));
             }
-            let panel = t.panel_groups().next().unwrap_or(0);
-            t.panel_at = panel;
+            offset += count;
         }
-        if session.height > 0.0 {
-            t.height = session.height;
+        // Old single-dock sessions omit groups entirely; tolerate trailing entries too.
+        for shell in offset..session.tabs.len() {
+            let name = session
+                .names
+                .get(shell)
+                .filter(|name| !name.is_empty())
+                .map_or(t!("terminal-tab-default-name"), String::as_str);
+            let index = self.editor.new_terminal(name);
+            let document = self.editor.documents[index].id;
+            let group = self.terminal.groups.len();
+            self.terminal.groups.push(groups::TermGroup {
+                editor: Some(document),
+                ..groups::TermGroup::empty(1.0)
+            });
+            self.terminal.want_groups.push(group);
+            if shell == session.active {
+                migrated_active = Some(document);
+            }
         }
-        if session.width > 0.0 {
-            t.width = session.width;
+        if let Some(document) = migrated_active.or(previous) {
+            self.editor.active = self.editor.index_of(document);
         }
-        // 竖向列表的宽度按目录记：没有拖过的目录回到默认宽度。
-        t.list_width = session.list_width;
-        let other = session
-            .groups
-            .iter()
-            .any(|group| group.other_dock && group.editor.is_none());
-        t.primary.maximized = session.maximized;
-        t.primary.grow = None;
-        t.other = DockState {
-            maximized: other && session.other_maximized,
-            ..DockState::default()
-        };
-        if session.open && session.maximized && session.other_open {
-            t.other.maximized = false;
-        }
-        let editor_sessions = t.groups.iter().any(|group| group.editor.is_some());
-        let (mut open, mut other_open) = (session.open, other && session.other_open);
-        // 保存之后默认位置换了边：对调两侧，各栏回到原来的一侧。
-        if session
-            .right
-            .is_some_and(|right| right != self.terminal_right())
-        {
-            self.terminal.swap_docks();
-            (open, other_open) = (other_open, open);
+        if let Some(group) = self.terminal.want_groups.get(session.active).copied() {
+            self.rotate_terminal_group(group);
         }
         self.sync_terminal_editor_visibility();
-        self.set_terminal_open(open);
-        self.set_dock_open(Dock::Other, other_open);
-        if open || other_open || editor_sessions {
+        self.ensure_open_aux_dock_groups();
+        if !self.terminal.want.is_empty() {
             self.start_terminal();
         }
     }

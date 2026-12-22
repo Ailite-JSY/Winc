@@ -1,7 +1,7 @@
 //! 终端按键的归属：管理键留给 Winc，命令历史增强只在明确的 shell 提示符中启用。
 
 use super::*;
-use winc_keymap::{Action, Binding, KeyCode, Lookup, Mods, Stroke};
+use winc_keymap::{Action, Binding, Context, KeyCode, Lookup, Mods, Stroke, When};
 
 impl App {
     /// 聚焦显示顺序中从 0 开始的终端；越界时保留当前标签和焦点。
@@ -67,58 +67,101 @@ impl App {
         let application = self.config.terminal_application_priority == Some(true);
         let prompt = !terminal || self.terminal_at_prompt();
         let alternate = self.terminal_alternate_screen();
-        winc_keymap::lookup_allowed(
-            &winc_keymap::current(),
-            stroke,
-            pending,
-            self.key_context(),
-            |binding| {
-                let action = binding.action;
-                if action == Action::MarkdownBold {
-                    return !self.bold_yields(binding);
-                }
-                if !terminal {
-                    return true;
-                }
-                // 单按 Ctrl 的复制键只在有选区时生效，否则作为控制字符发给程序。
-                if action == Action::TerminalCopy
-                    && control_char(binding.first)
-                    && !self.terminal_selected()
-                {
-                    return false;
-                }
-                if matches!(action, Action::PreviousCommand | Action::NextCommand)
-                    && !self.terminal.tab().is_some_and(|tab| {
-                        tab.blocks
-                            .iter()
-                            .any(|block| block.output.is_some() && block.prompt >= tab.history.0)
-                    })
-                {
-                    return false;
-                }
-                if binding.double_tap()
-                    || cfg!(target_os = "macos") && binding.first.mods.has(Mods::META)
-                {
-                    return true;
-                }
-                // 单按 Ctrl 的开关面板键（Ctrl+J）在程序里是换行：终端应用优先时交给程序。
-                if application
-                    && action == Action::ToggleTerminalPanel
-                    && control_char(binding.first)
-                {
-                    return false;
-                }
-                (!application || terminal_reserved(action))
-                    && (!terminal_content(action) || prompt)
-                    && (!matches!(
-                        action,
-                        Action::ClearTerminal
-                            | Action::ScrollTerminalTop
-                            | Action::ScrollTerminalBottom
-                    ) || !alternate)
-                    && (binding.second.is_none() || prompt)
-            },
-        )
+        let table = winc_keymap::current();
+        // Layout keys belong to the workspace even when their global binding would yield to a PTY.
+        let workspace_table;
+        let table = if terminal && self.terminal_in_editor() {
+            workspace_table = table
+                .iter()
+                .copied()
+                .map(|mut binding| {
+                    if self.terminal_layout_action(binding.action)
+                        && binding.when.covers(Context::Terminal)
+                    {
+                        binding.when = When::Terminal;
+                    }
+                    binding
+                })
+                .collect::<Vec<_>>();
+            workspace_table.as_slice()
+        } else {
+            table.as_ref()
+        };
+        let layout_chord = terminal
+            && table.iter().any(|binding| {
+                binding.first == pending.unwrap_or(stroke)
+                    && binding.second.is_some()
+                    && self.terminal_layout_action(binding.action)
+                    && binding.when.covers(Context::Terminal)
+            });
+        winc_keymap::lookup_allowed(table, stroke, pending, self.key_context(), |binding| {
+            let action = binding.action;
+            if action == Action::MarkdownBold {
+                return !self.bold_yields(binding);
+            }
+            if !terminal {
+                return true;
+            }
+            let layout = self.terminal_layout_action(action);
+            // In workspace terminals Cmd+K starts layout chords instead of clearing the PTY.
+            if layout_chord && !layout && binding.second.is_none() {
+                return false;
+            }
+            // 单按 Ctrl 的复制键只在有选区时生效，否则作为控制字符发给程序。
+            if action == Action::TerminalCopy
+                && control_char(binding.first)
+                && !self.terminal_selected()
+            {
+                return false;
+            }
+            if matches!(action, Action::PreviousCommand | Action::NextCommand)
+                && !self.terminal.tab().is_some_and(|tab| {
+                    tab.blocks
+                        .iter()
+                        .any(|block| block.output.is_some() && block.prompt >= tab.history.0)
+                })
+            {
+                return false;
+            }
+            if binding.double_tap()
+                || cfg!(target_os = "macos") && binding.first.mods.has(Mods::META)
+            {
+                return true;
+            }
+            // 单按 Ctrl 的开关面板键（Ctrl+J）在程序里是换行：终端应用优先时交给程序。
+            if application && action == Action::ToggleTerminalPanel && control_char(binding.first) {
+                return false;
+            }
+            (!application || terminal_reserved(action) || layout)
+                && (!terminal_content(action) || prompt)
+                && (!matches!(
+                    action,
+                    Action::ClearTerminal
+                        | Action::ScrollTerminalTop
+                        | Action::ScrollTerminalBottom
+                ) || !alternate)
+                && (binding.second.is_none() || prompt || layout)
+        })
+    }
+
+    /// Workspace layout commands remain usable while an editor terminal owns keyboard input.
+    pub(in crate::app) fn terminal_layout_action(&self, action: Action) -> bool {
+        self.terminal_in_editor()
+            && matches!(
+                action,
+                Action::SplitRight
+                    | Action::SplitDown
+                    | Action::MoveToSplitRight
+                    | Action::MoveToSplitDown
+                    | Action::Unsplit
+                    | Action::NextPane
+                    | Action::PreviousPane
+                    | Action::ToggleExpandedPane
+                    | Action::SplitTerminal
+                    | Action::NextTerminalPane
+                    | Action::PreviousTerminalPane
+                    | Action::MaximizeTerminal
+            )
     }
 
     /// 加粗与侧栏开关同键时（VS Code 方案），没有选区就让给侧栏开关。

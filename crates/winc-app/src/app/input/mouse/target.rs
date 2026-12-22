@@ -647,10 +647,6 @@ impl App {
                 .unwrap_or(0);
             return Target::Preview([Source, Split, Preview][at]);
         }
-        if l.terminal_return.contains(x, y) && self.editor.active().is_some_and(|doc| doc.terminal)
-        {
-            return Target::TerminalHeader(crate::app::terminal::HeaderHit::Panel);
-        }
         if l.terminal_return.contains(x, y)
             && self.editor.active().is_some_and(|doc| doc.log.is_some())
         {

@@ -1,5 +1,5 @@
-//! 项目的运行配置（`.winc/run.json`）：在终端面板的标签栏上选择、运行、重新运行和停止，输出显示在
-//! 终端标签中。
+//! Project run configurations (`.winc/run.json`) produce terminal documents in the
+//! common editor pane tree; reruns replace the session inside the same document.
 //!
 //! 每个配置最多对应一个标签：再次运行时新标签替换旧标签。程序退出后标签保留，便于查看输出；运行
 //! 配置的标签不随现场恢复。没有配置文件时列出从项目文件识别出的命令，不写文件。配置和项目文件都来自
@@ -188,6 +188,7 @@ fn load_folders(folders: &[PathBuf]) -> (Vec<RunEntry>, Vec<DebugEntry>, Vec<Con
 
 /// 等辅助进程准备好、知道面板尺寸以后要启动的配置。
 pub(super) struct RunStart {
+    pub(super) document: winc_editor::DocumentId,
     pub(super) entry: RunEntry,
     pub(super) launch: Launch,
     pub(super) env: Env,
@@ -726,24 +727,22 @@ impl App {
         {
             return;
         }
-        // 辅助进程退出了：先恢复其他标签，运行配置的旧标签随之消失。
+        // Recover interactive sessions first; run documents retain their disconnected output.
         if self.terminal.crashed {
             self.restart_terminal_tab();
         }
         // 这个配置的标签在别的栏里：改用那一栏，在原来的标签里重新运行。
         let folder = &entry.folder;
-        let has = |tab: &TermTab| {
-            tab.run.as_ref().is_some_and(|run| {
-                if entry.install.is_some() {
-                    run.install == entry.install && run.folder == *folder
-                } else if let Some(plugin) = &entry.plugin {
-                    run.plugin.as_ref().is_some_and(|old| old.id == plugin.id)
-                        && run.folder == *folder
-                } else {
-                    run.matches(&entry)
-                }
-            })
+        let matches_run = |run: &RunEntry| {
+            if entry.install.is_some() {
+                run.install == entry.install && run.folder == *folder
+            } else if let Some(plugin) = &entry.plugin {
+                run.plugin.as_ref().is_some_and(|old| old.id == plugin.id) && run.folder == *folder
+            } else {
+                run.matches(&entry)
+            }
         };
+        let has = |tab: &TermTab| tab.run.as_ref().is_some_and(matches_run);
         let column = (0..self.terminal.group_count())
             .find(|&at| self.terminal.group_tabs(at).iter().any(has));
         if let Some(at) = column {
@@ -756,7 +755,7 @@ impl App {
         if let Some((index, id, true)) = old {
             t.active = index;
             if entry.install.is_some() {
-                self.reveal_run_panel();
+                self.reveal_run_panel(self.terminal.editor_document());
                 return;
             }
             t.tabs[index].rerun = true;
@@ -766,7 +765,7 @@ impl App {
                 client.send(&ToHelper::Stop { tab: id });
             }
             self.drop_other_tab_state();
-            self.reveal_run_panel();
+            self.reveal_run_panel(self.terminal.editor_document());
             return;
         }
         // 运行配置不经过交互式 shell 的集成脚本，不涉及 Python 环境的加载。
@@ -813,7 +812,22 @@ impl App {
         };
         let banner = banner(shown, kind.unwrap_or(launch_kind(&launch, cfg!(windows))));
         let label = self.run.label(&entry);
+        let pending = self
+            .terminal
+            .run_queue
+            .iter()
+            .find(|start| matches_run(&start.entry))
+            .map(|start| start.document);
+        let document = old
+            .and_then(|_| self.terminal.editor_document())
+            .or(pending)
+            .unwrap_or_else(|| self.create_terminal_editor_document(&label));
+        // A second invocation before the helper is ready replaces the queued request.
+        self.terminal
+            .run_queue
+            .retain(|start| start.document != document);
         self.terminal.run_queue.push(RunStart {
+            document,
             entry,
             launch,
             env,
@@ -821,17 +835,19 @@ impl App {
             label,
             replaces: old.map(|(_, id, _)| id),
         });
-        self.reveal_run_panel();
+        self.reveal_run_panel(Some(document));
     }
 
-    /// 显示终端面板并启动辅助进程。焦点留在原处，不打断正在进行的编辑。
-    fn reveal_run_panel(&mut self) {
-        self.ensure_terminal_panel_group();
-        self.reveal_terminal_dock(super::Dock::Primary);
-        self.set_terminal_open(true);
-        self.hide_aux_tab(super::Dock::Primary);
-        if self.terminal.height <= 0.0 {
-            self.terminal.height = super::DEFAULT_HEIGHT;
+    /// Reveal the run's editor document without opening or changing auxiliary docks.
+    fn reveal_run_panel(&mut self, document: Option<winc_editor::DocumentId>) {
+        if let Some(document) = document {
+            let focus = self.focus;
+            self.focus_editor_terminal_document(document);
+            self.set_focus(if focus == crate::app::Focus::Editor {
+                crate::app::Focus::Terminal
+            } else {
+                focus
+            });
         }
         self.start_terminal();
         self.terminal_activated();
@@ -998,6 +1014,7 @@ impl App {
         self.terminal
             .run_queue
             .retain(|start| start.entry.install.is_none());
+        self.tidy_terminal_groups();
     }
 
     /// 编号是 `id` 的运行配置标签的程序退出了：不在眼前时用标签上的小点提醒，失败时再提示一声。
@@ -1044,18 +1061,23 @@ impl App {
     /// 替换已退出的旧标签：新标签放回旧标签的位置，旧标签的终端随之关闭。
     pub(super) fn retire_run_tabs(&mut self, replaced: Vec<(u16, u16)>) {
         for (new, old) in replaced {
-            let t = &mut self.terminal;
-            let (Some(from), Some(to)) = (t.index_of(new), t.index_of(old)) else {
+            let Some(group) = self.terminal.group_of(new) else {
                 continue;
             };
-            if let Some(client) = &t.client {
-                client.send(&ToHelper::Close { tab: old });
-            }
-            let tab = t.tabs.remove(from);
-            let to = if from < to { to - 1 } else { to };
-            t.tabs[to] = tab;
-            t.active = to;
-            self.forget_terminal_tab(old);
+            self.with_terminal_group(group, |app| {
+                let t = &mut app.terminal;
+                let (Some(from), Some(to)) = (t.index_of(new), t.index_of(old)) else {
+                    return;
+                };
+                if let Some(client) = &t.client {
+                    client.send(&ToHelper::Close { tab: old });
+                }
+                let tab = t.tabs.remove(from);
+                let to = if from < to { to - 1 } else { to };
+                t.tabs[to] = tab;
+                t.active = to;
+                app.forget_terminal_tab(old);
+            });
         }
     }
 }

@@ -782,6 +782,7 @@ impl App {
             FindInTerminal if self.focus == Focus::TerminalFind => self.close_terminal_find(),
             FindInTerminal if self.terminal.tab().is_some() => self.open_terminal_find(),
             FindInTerminal => return false,
+            MaximizeTerminal if self.terminal_in_editor() => self.toggle_expanded_pane(),
             MaximizeTerminal => self.toggle_terminal_maximized(),
             ScrollTerminalTop => self.scroll_terminal(isize::MAX),
             ScrollTerminalBottom => self.scroll_terminal(isize::MIN),
@@ -1075,10 +1076,25 @@ impl App {
                 return false;
             }
             Action::NextTerminalPane | Action::PreviousTerminalPane
-                if self.terminal.tab().is_none_or(|t| t.pane_count() < 2) =>
+                if if self.terminal_in_editor() {
+                    !self.editor.panes.is_split()
+                } else {
+                    self.terminal.tab().is_none_or(|t| t.pane_count() < 2)
+                } =>
             {
                 return false;
             }
+            Action::MoveTerminalToGroup
+            | Action::MoveTerminalToOtherDock
+            | Action::MoveTerminalToEditor
+            | Action::MoveTerminalToPanel
+            | Action::ToggleTerminalPosition => return false,
+            Action::MaximizeTerminal
+                if self.terminal_in_editor() && !self.editor.panes.is_split() =>
+            {
+                return false;
+            }
+            Action::ToggleTerminalPanel => return true,
             // 只有打开的目录在远端主机上时才有连接可断开。
             Action::RemoteDisconnect
                 if !self.editor.root().is_some_and(winc_backend::is_remote) =>

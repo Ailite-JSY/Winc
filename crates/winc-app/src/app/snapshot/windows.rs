@@ -339,7 +339,7 @@ fn move_tabs_skips_closing_or_busy_target_and_provisional_docs() {
     let b = winc.add_detached(blank_app(false));
 
     // 来源窗口 A 有未保存草稿。
-    winc.app(a).press_new_tab();
+    winc.app(a).new_file();
     winc.app(a).run(Command::Insert("未保存内容".into()));
     let draft = winc.app(a).editor.active().unwrap().id;
     let tabs = vec![crate::winc::MovingTab {
@@ -349,7 +349,7 @@ fn move_tabs_skips_closing_or_busy_target_and_provisional_docs() {
     }];
 
     // 目标窗口 B 进入关闭确认流程（P1）：不能作为目标窗口，草稿必须保留在 A。
-    winc.app(b).press_new_tab();
+    winc.app(b).new_file();
     winc.app(b).run(Command::Insert("B修改".into()));
     winc.app(b).request_close_window();
     assert!(winc.app(b).closing_pending());

@@ -131,10 +131,15 @@ pub(crate) static STATUS: [BuiltinButton; 7] = [
     BuiltinButton {
         action: Action::ToggleTerminalPanel,
         bar: ButtonLocation::StatusBar,
-        present: App::terminal_enabled,
+        present: |app| app.has_aux_tabs_in(Dock::Primary),
         presence: Some(|fx| &fx.terminal),
         look: |app| {
-            let icon: DrawIcon = |f, at, _, color, clip| icons::terminal(f, at, color, clip);
+            let right = app.dock_right(Dock::Primary);
+            let icon: DrawIcon = if right {
+                |f, at, _, color, clip| icons::panel(f, at, true, color, clip)
+            } else {
+                |f, at, _, color, clip| icons::panel(f, at, false, color, clip)
+            };
             ButtonLook {
                 mark: app.unseen_terminal_mark(),
                 ..ButtonLook::toggle(app, icon, app.terminal.primary.open)
@@ -323,13 +328,7 @@ impl App {
     fn unseen_terminal_mark(&self) -> Option<TabMark> {
         let t = &self.terminal;
         (0..t.group_count())
-            .filter(|&at| {
-                if t.editor_at(at).is_none() && t.group_dock(at) == Dock::Other {
-                    !t.group_shown(at)
-                } else {
-                    !t.primary.open
-                }
-            })
+            .filter(|&at| !t.group_shown(at))
             .flat_map(|at| t.group_tabs(at))
             .filter_map(|tab| tab.group_mark())
             .filter(|&mark| mark != TabMark::Busy)

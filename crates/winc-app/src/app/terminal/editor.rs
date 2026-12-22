@@ -88,9 +88,8 @@ impl App {
         true
     }
 
-    /// 拖进窗口的文件在 `(x, y)` 松手时所落入的终端栏。落在面板里且该栏有终端标签时返回栏序号。
+    /// Return the terminal session under a file drop in any editor pane.
     pub(in crate::app) fn terminal_drop_group(&self, x: f32, y: f32) -> Option<usize> {
-        self.terminal_dock_at(x, y)?;
         self.terminal_group_at(x, y)
             .filter(|&at| !self.terminal.group_tabs(at).is_empty())
     }
@@ -184,14 +183,15 @@ impl App {
         }
 
         let focus = self.focus;
+        let source = self.editor.active().map(|doc| doc.id);
         // shell 已退出、伪终端已断开或辅助进程已中止：重启终端，代码留待辅助进程就绪后写入。
         if self.terminal.tabs.is_empty() {
             self.terminal.pending_input = Some(bytes);
             self.new_terminal_tab();
         } else {
-            let dock = self.terminal.group_dock(self.terminal.group_at);
-            self.reveal_terminal_dock(dock);
-            self.set_dock_open(dock, true);
+            if let Some(document) = self.terminal.editor_document() {
+                self.focus_editor_terminal_document(document);
+            }
             self.relayout();
             if self.terminal_restart_needs_confirm() {
                 // 不替用户结束还可能在运行的程序：说明原因，由用户自己重新启动。
@@ -203,6 +203,9 @@ impl App {
                 self.terminal_input(bytes);
                 self.hold_terminal_input(later);
             }
+        }
+        if let Some(source) = source {
+            self.focus_editor_terminal_document(source);
         }
         self.set_focus(focus);
         self.request_redraw();

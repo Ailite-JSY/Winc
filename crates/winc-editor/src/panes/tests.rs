@@ -24,6 +24,51 @@ fn caret(doc: &Document) -> usize {
 }
 
 #[test]
+fn terminal_documents_are_not_cloned_by_editor_split() {
+    let mut editor = editor();
+    editor.new_terminal("shell");
+    let document = editor.active().unwrap().id;
+    let pane = editor.panes.focused;
+    let tree = editor.panes.tree.clone();
+    for axis in [Axis::Row, Axis::Column] {
+        assert_eq!(editor.split(axis), None);
+        assert_eq!(editor.panes.tree, tree);
+        assert_eq!(editor.panes.focused, pane);
+        assert_eq!(editor.active().unwrap().id, document);
+        assert!(editor.panes.others.is_empty());
+    }
+}
+
+#[test]
+fn file_splits_share_a_document_but_keep_independent_views() {
+    for axis in [Axis::Row, Axis::Column] {
+        let mut editor = editor();
+        let first = editor.panes.focused;
+        let document = editor.active().unwrap().id;
+        let doc = editor.active_mut().unwrap();
+        doc.selection = Selection::point(24);
+        doc.scroll_line = 4.0;
+        let count = editor.documents.len();
+        let second = editor.split(axis).unwrap();
+        assert_eq!(editor.documents.len(), count);
+        assert_eq!(editor.pane_tabs(second).0, [document]);
+        assert!(editor.pane_tabs(first).0.contains(&document));
+        let doc = editor.active_mut().unwrap();
+        assert_eq!(doc.id, document);
+        assert_eq!(doc.selection, Selection::point(24));
+        assert_eq!(doc.scroll_line, 4.0);
+        doc.selection = Selection::point(7);
+        doc.scroll_line = 1.0;
+        editor.focus_pane(first);
+        assert_eq!(editor.active().unwrap().selection, Selection::point(24));
+        assert_eq!(editor.active().unwrap().scroll_line, 4.0);
+        editor.focus_pane(second);
+        assert_eq!(editor.active().unwrap().selection, Selection::point(7));
+        assert_eq!(editor.active().unwrap().scroll_line, 1.0);
+    }
+}
+
+#[test]
 fn views_kept_by_other_panes_move_with_edits() {
     let mut editor = editor();
     editor.active = Some(0);

@@ -160,10 +160,7 @@ impl App {
     fn place_terminal_return(&mut self) {
         let l = &mut self.layout;
         l.terminal_return = Rect::default();
-        let movable = self
-            .editor
-            .active()
-            .is_some_and(|doc| doc.terminal || doc.log.is_some());
+        let movable = self.editor.active().is_some_and(|doc| doc.log.is_some());
         if !movable || l.tabs.w < BUTTON * 3.0 {
             return;
         }

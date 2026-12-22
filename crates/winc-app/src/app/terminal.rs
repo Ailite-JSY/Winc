@@ -1,4 +1,5 @@
-//! 终端会话：可同时停靠在编辑区下方和右侧的面板，也可显示为编辑器中的标签。
+//! Terminal sessions are editor documents in the common pane tree. The remaining dock
+//! state hosts auxiliary tools only; PTY groups retain session ownership, not layout.
 //!
 //! 第一次打开终端时启动辅助进程 `winc-pty`，每个终端是其中的一个 shell。帧存成可见的一屏，
 //! 往上翻时按需请求回滚缓冲中的行（[`tab`]）。只为可见的标签发帧额度；隐藏标签切回时请求最新帧，
@@ -159,8 +160,6 @@ pub(crate) enum HeaderHit {
     Maximize,
     /// 把当前终端移到编辑器标签。
     Editor,
-    /// 把编辑器终端移回面板。
-    Panel,
     /// 拆分当前的终端（见 `App::split_terminal`）。
     Split,
     /// 运行配置的按钮。
@@ -239,8 +238,8 @@ pub(crate) struct TerminalPanel {
     /// `want` 里各个拆分出的终端要加进的标签（前台终端的编号），和 `want` 一一对应；`None` 或
     /// 数量不足的部分各成一个标签。
     pub want_into: Vec<Option<u16>>,
-    /// `want` 里各标签建好以后移到编辑区的哪个位置、按多大启动（在编辑区新建的终端），和 `want`
-    /// 一一对应；`None` 或数量不足的部分留在面板。
+    /// Legacy deferred placements, retained while old queued requests are consumed.
+    /// New requests already own an editor document and use `want_groups`.
     want_editor: Vec<Option<(crate::app::workspace::panes::TabDrop, Size)>>,
     /// `want` 里各标签的名字（恢复现场、重新启动时带上用户起的名字），和 `want` 一一对应；
     /// 数量不足的部分视为没有名字。
@@ -587,9 +586,9 @@ fn theme_colors(p: &Palette) -> Theme {
 }
 
 impl App {
-    /// 终端模块开着没有。
+    /// 终端模块开着没有；未在配置中显式关闭时默认开启。
     pub(crate) fn terminal_enabled(&self) -> bool {
-        self.config.terminal_enabled.unwrap_or(false)
+        self.config.terminal_enabled.unwrap_or(true)
     }
 
     /// 对比度保护的最低对比度（`terminal.minimumContrast`，0 表示关）。
@@ -599,19 +598,20 @@ impl App {
             .unwrap_or(MINIMUM_CONTRAST)
     }
 
-    /// ⌃\`：面板关着时打开并把焦点放进去；开着、焦点在里面时收起，焦点回编辑区；开着但焦点在
-    /// 面板外时把焦点放进去。
+    /// Focus the most recently used editor terminal, or create one without opening a dock.
     pub(super) fn toggle_terminal(&mut self) {
-        let in_terminal = self.focus.in_terminal();
-        if !self.terminal.primary.open || !self.terminal.dock_visible(Dock::Primary) {
-            self.open_terminal_panel();
-        } else if in_terminal
-            && self.terminal.group_dock(self.terminal.group_at) == Dock::Primary
-            && !self.terminal_in_editor()
-        {
-            self.set_terminal_open(false);
+        let document = self.terminal.editor_document().or_else(|| {
+            self.terminal
+                .groups
+                .iter()
+                .rev()
+                .find_map(|group| group.editor)
+        });
+        if let Some(document) = document {
+            self.focus_editor_terminal_document(document);
+            self.start_terminal();
         } else {
-            self.focus_terminal_dock(Dock::Primary);
+            self.new_editor_terminal(None);
         }
         self.reset_blink();
         self.relayout();
@@ -619,38 +619,21 @@ impl App {
         self.request_redraw();
     }
 
-    /// 打开面板、焦点放进去；还没有标签时开一个。
+    /// Open the auxiliary panel without creating a terminal session.
     fn open_terminal_panel(&mut self) {
-        self.hide_aux_tab(Dock::Primary);
-        let group = self.ensure_terminal_panel_group();
-        self.blur_terminal_tab();
-        self.rotate_terminal_group(group);
+        let tab = self.aux_tabs_in(Dock::Primary).last().copied();
+        let Some(tab) = tab else { return };
         self.reveal_terminal_dock(Dock::Primary);
         self.set_terminal_open(true);
         if self.terminal.height <= 0.0 {
             self.terminal.height = DEFAULT_HEIGHT;
         }
-        self.ensure_open_terminal_tab();
-        self.set_focus(Focus::Terminal);
-        self.start_terminal();
+        self.show_aux_tab(tab);
     }
 
-    /// 终端面板处于展开状态且没有任何终端或待建终端时，在当前目录补建一个默认终端。
+    /// Window startup may restore auxiliary hosts, but must not synthesize a dock shell.
     pub(in crate::app) fn ensure_open_terminal_tab(&mut self) {
-        if !self.terminal.primary.open
-            || self.terminal.dock_has_tabs(Dock::Primary)
-            || !self.terminal.want.is_empty()
-            || self.shown_aux_tab_in(Dock::Primary).is_some()
-        {
-            return;
-        }
-        let group = self.ensure_terminal_panel_group();
-        let t = &mut self.terminal;
-        t.want_groups.resize(t.want.len(), t.group_at);
-        t.want_groups.push(group);
-        t.want.push(Vec::new());
-        t.want_active = None;
-        self.start_terminal();
+        self.ensure_open_aux_dock_groups();
     }
 
     /// 换目录或关闭目录时关掉所有终端标签，挂断其中的 shell，不确认、不收起面板；最近的输出
@@ -686,6 +669,7 @@ impl App {
         t.want_outputs.clear();
         t.want_into.clear();
         t.want_editor.clear();
+        t.run_queue.clear();
         t.want_active = None;
         t.active = 0;
         t.client = None;
@@ -702,28 +686,13 @@ impl App {
         }
     }
 
-    /// 换到新目录后的终端：按新目录的现场重开它的标签；新目录没有记下终端、面板开着时在
-    /// 新目录里开一个标签；面板开着而新目录上次是保存的，收起面板。
+    /// Restore the new workspace's terminal documents without changing auxiliary docks.
     pub(super) fn switch_terminal(&mut self, session: Option<&TerminalSession>) {
         if self.config.terminal_restore_session == Some(false) {
-            if self.terminal.primary.open && self.terminal.tab_count() == 0 {
-                self.terminal.want.push(Vec::new());
-                self.start_terminal();
-            }
             return;
         }
-        match session {
-            Some(session) => {
-                if !session.open && self.terminal.primary.open {
-                    self.set_terminal_open(false);
-                }
-                self.restore_terminal(session);
-            }
-            None if self.terminal.primary.open && self.terminal.tab_count() == 0 => {
-                self.terminal.want.push(Vec::new());
-                self.start_terminal();
-            }
-            None => {}
+        if let Some(session) = session {
+            self.restore_terminal(session);
         }
     }
 
@@ -818,15 +787,8 @@ impl App {
         false
     }
 
-    /// 新建一个终端标签（⌘T），使用默认面板。面板上的新建按钮使用所在的停靠栏。
+    /// New Terminal always creates an editor document in the focused pane.
     pub(super) fn new_default_terminal_tab(&mut self) {
-        if !self.terminal_in_editor()
-            && self.terminal.group_dock(self.terminal.group_at) == Dock::Other
-        {
-            let group = self.ensure_terminal_panel_group();
-            self.blur_terminal_tab();
-            self.rotate_terminal_group(group);
-        }
         self.new_terminal_tab();
     }
 
@@ -846,23 +808,13 @@ impl App {
         if self.terminal.crashed {
             self.restart_terminal_tab();
         }
-        if self.terminal.split_into.is_none()
-            && (self.terminal_in_editor() || !self.focus.in_terminal())
-        {
-            let group = self.ensure_terminal_panel_group();
-            self.blur_terminal_tab();
-            self.rotate_terminal_group(group);
-        }
-        if !self.terminal_in_editor() {
-            let dock = self.terminal.group_dock(self.terminal.group_at);
-            self.reveal_terminal_dock(dock);
-            self.set_dock_open(dock, true);
-            if self.aux_tab_group(self.terminal.group_at) {
-                self.hide_aux_tab(dock);
-            }
-            if self.terminal.height <= 0.0 {
-                self.terminal.height = DEFAULT_HEIGHT;
-            }
+        if self.terminal.split_into.is_none() {
+            let drop = crate::app::workspace::panes::TabDrop::Into {
+                pane: self.editor.panes.focused,
+                at: None,
+            };
+            self.new_editor_terminal_at(cwd, shell, drop);
+            return;
         }
         let t = &mut self.terminal;
         t.want_shells.resize(t.want.len(), None);
@@ -871,6 +823,10 @@ impl App {
         t.want_into.push(t.split_into.take());
         t.want_editor.resize(t.want.len(), None);
         t.want_editor.push(None);
+        t.want_names.resize(t.want.len(), String::new());
+        t.want_names.push(String::new());
+        t.want_outputs.resize(t.want.len(), String::new());
+        t.want_outputs.push(String::new());
         t.want_groups.resize(t.want.len(), t.group_at);
         t.want_groups.push(t.group_at);
         t.want.push(cwd);

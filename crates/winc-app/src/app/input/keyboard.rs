@@ -418,6 +418,12 @@ impl App {
             && self.input.pending_chord.is_some()
             && (!self.terminal_at_prompt()
                 || self.config.terminal_application_priority == Some(true))
+            && stroke.key != winc_keymap::KeyCode::Escape
+            && !matches!(
+                self.lookup_shortcut(stroke, self.pending_stroke()),
+                Lookup::Run(actions)
+                    if actions.iter().any(|&action| self.terminal_layout_action(action))
+            )
         {
             self.cancel_chord();
         }

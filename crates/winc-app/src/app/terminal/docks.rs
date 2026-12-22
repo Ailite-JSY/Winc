@@ -154,8 +154,7 @@ impl App {
     /// 状态栏是否有另一侧面板的开关：该面板中有终端（终端模块开着时），或者放着辅助标签。面板
     /// 收起后从这里展开，不必先打开默认面板。
     pub(crate) fn other_terminal_button(&self) -> bool {
-        (self.terminal_enabled() && self.terminal.dock_has_tabs(Dock::Other))
-            || self.has_aux_tabs_in(Dock::Other)
+        self.has_aux_tabs_in(Dock::Other)
     }
 
     /// 是否把默认面板放在编辑区右边（`terminal.position` 为 `"right"`）。
@@ -312,7 +311,7 @@ impl App {
                 });
     }
 
-    /// 状态栏上的终端按钮和 ⌘J：默认面板开着就收起，收起时就打开（没有标签时开一个）。
+    /// Toggle the auxiliary panel only; opening it never creates a shell.
     ///
     /// 与焦点位置无关，收起时焦点在面板外的留在原处。
     pub(in crate::app) fn click_terminal_button(&mut self) {
@@ -330,11 +329,6 @@ impl App {
     pub(in crate::app) fn toggle_other_terminal_dock(&mut self) {
         if self.terminal.other.open {
             self.set_dock_open(Dock::Other, false);
-        } else if self.terminal_enabled() && self.terminal.dock_has_tabs(Dock::Other) {
-            self.reveal_terminal_dock(Dock::Other);
-            self.set_dock_open(Dock::Other, true);
-            self.focus_terminal_dock(Dock::Other);
-            self.start_terminal();
         } else if self.has_aux_tabs_in(Dock::Other) {
             // 只放着辅助标签：显示最后一个辅助标签。
             if let Some(&tab) = self.aux_tabs_in(Dock::Other).last() {
@@ -346,13 +340,9 @@ impl App {
         self.request_redraw();
     }
 
-    /// 面板 `dock` 里有东西可显示：终端（含等着建的和排队的运行）、辅助标签，或者是拖动时临时
-    /// 展开的默认面板。空的面板不应开着，见 [`Self::collapse_empty_docks`]。
+    /// Only auxiliary tools keep a dock open; terminal requests belong to editor panes.
     pub(in crate::app) fn dock_in_use(&self, dock: Dock) -> bool {
-        let t = &self.terminal;
-        t.dock_has_tabs(dock)
-            || self.has_aux_tabs_in(dock)
-            || (dock == Dock::Primary && t.drag_opened)
+        self.has_aux_tabs_in(dock)
     }
 
     /// 收起空了的面板（见 [`Self::dock_in_use`]），清掉开着和最大化的记录，存下来也是收着；
@@ -390,14 +380,11 @@ impl App {
         }
     }
 
-    /// 将焦点放进指定面板。上一次使用的栏属于该面板时优先使用该栏，否则使用第一栏。
+    /// Focus an auxiliary tool rather than an obsolete dock terminal context.
     pub(in crate::app) fn focus_terminal_dock(&mut self, dock: Dock) {
-        self.hide_aux_tab(dock);
-        if let Some(at) = self.terminal.last_dock_group(dock) {
-            self.focus_terminal_group(at);
+        if let Some(tab) = self.aux_tabs_in(dock).last().copied() {
+            self.show_aux_tab(tab);
         }
-        self.set_focus(Focus::Terminal);
-        self.terminal_activated();
     }
 
     /// 把焦点放回打开着的终端面板，优先默认位置的一个；都没打开时不动。
@@ -442,8 +429,15 @@ impl App {
     /// 大小逐渐变化，shell 随尺寸更新重排，与拖动分隔条时相同。默认面板收起时打开并直接最大化。
     /// 最大化后编辑区和另一侧面板不可见，焦点放进目标面板。
     pub(in crate::app) fn toggle_terminal_maximized(&mut self) {
+        if self.focus.in_terminal() && self.terminal_in_editor() {
+            self.toggle_expanded_pane();
+            return;
+        }
         let dock = self.terminal_action_dock();
         if !self.terminal.dock(dock).open {
+            if !self.has_aux_tabs_in(dock) {
+                return;
+            }
             self.terminal.primary.maximized = true;
             self.open_terminal_panel();
         } else {

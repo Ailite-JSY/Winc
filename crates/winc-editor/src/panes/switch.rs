@@ -36,9 +36,9 @@ impl Editor {
     }
 
     /// 把前台窗格按 `axis` 拆开，新窗格在后（右边或下边），打开当前标签，光标和滚动位置相同，
-    /// 并成为前台。没有当前标签时不拆，返回 `None`。
+    /// 并成为前台。没有当前标签或当前标签是终端时不拆，返回 `None`。
     pub fn split(&mut self, axis: Axis) -> Option<PaneId> {
-        let doc = self.active()?.id;
+        let doc = self.active().filter(|doc| !doc.terminal)?.id;
         self.split_with(axis, false, doc, self.panes.focused)
     }
 

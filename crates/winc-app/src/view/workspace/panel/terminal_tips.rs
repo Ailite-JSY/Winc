@@ -57,13 +57,6 @@ pub(super) fn header_tip(app: &App, hit: HeaderHit) -> Option<(Rect, String)> {
                 ),
             ))
         }
-        HeaderHit::Panel => Some((
-            app.layout.terminal_return,
-            with_key(
-                t!("terminal-move-to-panel"),
-                Some(Action::MoveTerminalToPanel),
-            ),
-        )),
         hit @ HeaderHit::Maximize => {
             let rect = app.terminal_hovered_hit(hit)?;
             let label = if app

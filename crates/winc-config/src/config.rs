@@ -369,7 +369,7 @@ pub struct Config {
     pub vim_leader: Option<String>,
     /// Vim 模式下的映射，按配置文件中的顺序。
     pub vim_keys: Vec<VimMapping>,
-    /// 是否启用终端模块（编辑区下方的终端面板），默认为否。
+    /// 是否启用终端模块（编辑器窗格中的终端标签），默认为是。
     pub terminal_enabled: Option<bool>,
     /// 终端的等宽字体，写法同 [`Config::editor_font`]；未设置时与编辑区相同。
     pub terminal_font: Option<String>,
