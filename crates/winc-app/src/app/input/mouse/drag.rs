@@ -191,6 +191,9 @@ impl App {
         self.update_text_link();
         self.update_cursor_icon();
 
+        // 悬浮侧栏随鼠标进出窗口左边缘显示、收起。
+        self.update_sidebar_hover(x, y);
+
         self.end_stale_text_drag();
         match self.pointer.drag {
             Drag::SearchDialog { grab } => self.move_search_dialog(x, y, grab),

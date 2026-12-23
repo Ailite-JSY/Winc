@@ -60,6 +60,8 @@ pub struct Layout {
     pub splitter: Rect,
     /// 侧栏开关按钮：固定在红绿灯右侧，侧栏展开、收起时都不动。
     pub sidebar_button: Rect,
+    /// 侧栏第二行最左端的「悬浮 / 固定」按钮，侧栏收起时为空矩形。
+    pub sidebar_mode_button: Rect,
     /// 编辑区卡片顶部的顶栏。
     pub top_bar: Rect,
     /// 顶栏左端的窗口按钮：跟随桌面设置放在左边时才有（见 `winc_app::gnome`），否则为空矩形；由
@@ -132,6 +134,7 @@ impl Layout {
     /// - `status_height`：窗口底部留给状态栏的高度。
     /// - `left_end`：顶栏左端的窗口按钮（红绿灯或应用绘制的窗口按钮）的右端，左端没有按钮时
     ///   为 0。
+    /// - `floating`：侧栏悬浮时编辑区按侧栏隐藏排布，侧栏卡片仍按 `shown` 滑入滑出。
     #[allow(clippy::too_many_arguments)]
     pub fn compute(
         width: f32,
@@ -142,20 +145,23 @@ impl Layout {
         gutter_width: f32,
         status_height: f32,
         left_end: f32,
+        floating: bool,
     ) -> Layout {
         let window = Rect::new(0.0, 0.0, width, height);
         let status = Rect::new(0.0, height - status_height, width, status_height);
         let body_h = status.y.max(0.0);
 
-        // 取整：拖动分隔条时宽度来自鼠标位置，可能是小数。`visible_w` 已取整；若 `full_w` 不取整，
+        // 取整：拖动分隔条时宽度来自鼠标位置，可能是小数。`card_w` 已取整；若 `full_w` 不取整，
         // 两者的小数差会计入侧栏起点，拖动时整个侧栏随鼠标左右抖动。
         let min_w = min_panel_width(left_end);
         let full_w = panel_width
             .max(min_w)
             .min((width - 320.0).max(min_w))
             .round();
-        let visible_w = (full_w * shown.clamp(0.0, 1.0)).round();
-        let side_x = visible_w - full_w;
+        let card_w = (full_w * shown.clamp(0.0, 1.0)).round();
+        // 悬浮时编辑区不因侧栏缩窄：排布用 0，卡片仍按 `card_w` 定位。
+        let body_w = if floating { 0.0 } else { card_w };
+        let side_x = card_w - full_w;
         // 侧栏占据的一列宽 `full_w`：左侧和上方留出 `ISLAND_MARGIN`，右侧留出卡片间距的一半，
         // 其余是侧栏卡片。
         let m = ISLAND_MARGIN;
@@ -175,10 +181,10 @@ impl Layout {
         // 侧栏动画进行中（`shown` 小于 1）不显示分隔条，因此不能拖动；显示时宽 6 像素
         // （`ISLAND_GAP`）。
         let splitter_w = if shown >= 1.0 { 6.0 } else { 0.0 };
-        let splitter = Rect::new(visible_w - 3.0, 0.0, splitter_w, body_h);
+        let splitter = Rect::new(card_w - 3.0, 0.0, splitter_w, body_h);
 
         // 编辑区卡片从侧栏卡片右侧的间距之后开始；侧栏隐藏时与窗口左边缘相隔 `ISLAND_MARGIN`。
-        let main_x = (visible_w + ISLAND_GAP / 2.0).max(m);
+        let main_x = (body_w + ISLAND_GAP / 2.0).max(m);
         let main_w = (width - m - main_x).max(0.0);
         let top_bar = Rect::new(main_x, m, main_w, TOP_BAR);
 
@@ -231,6 +237,7 @@ impl Layout {
             tree_filter: Rect::default(),
             splitter,
             sidebar_button,
+            sidebar_mode_button: Rect::default(),
             top_bar,
             controls: Rect::default(),
             controls_left: Rect::default(),

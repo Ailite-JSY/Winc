@@ -9,6 +9,11 @@ use winc_i18n::t;
 use super::*;
 use winc_layout::tree_row_slot;
 
+/// 召唤悬浮侧栏的窗口左边缘宽度（逻辑像素）。
+const SIDEBAR_EDGE_HIT: f32 = 8.0;
+/// 鼠标离开悬浮侧栏后自动收起的等待时长。
+const SIDEBAR_HIDE_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// 文件树中正在输入名字的那一行：新建文件或目录，或给已有的项改名。
 pub struct NameInput {
     /// 新建时所在的目录。
@@ -138,6 +143,17 @@ impl App {
         }
     }
 
+    /// 用状态文件里记下的侧栏显示方式（启动、新开窗口时）；悬浮模式启动时收起。
+    pub(crate) fn restore_sidebar_mode(&mut self) {
+        self.panels.sidebar.mode = if self.state.sidebar_floating {
+            self.panels.sidebar.visible = false;
+            self.panels.sidebar.locked = false;
+            SidebarMode::Floating
+        } else {
+            SidebarMode::Docked
+        };
+    }
+
     /// 把侧栏宽度记进状态文件：以后打开的窗口、下次启动都用这个宽度。
     pub(in crate::app) fn remember_panel_width(&mut self) {
         let width = self.panels.sidebar.width.round();
@@ -147,6 +163,16 @@ impl App {
     /// 侧栏是否处于显示状态（动画的目标状态）。
     pub(crate) fn sidebar_open(&self) -> bool {
         self.panels.sidebar.visible
+    }
+
+    /// 侧栏是否悬浮显示。
+    pub(crate) fn sidebar_floating(&self) -> bool {
+        self.panels.sidebar.mode == SidebarMode::Floating
+    }
+
+    /// 悬浮侧栏是否由边缘悬停自动控制（快捷键未锁定）。
+    pub(crate) fn sidebar_auto(&self) -> bool {
+        self.sidebar_floating() && !self.panels.sidebar.locked
     }
 
     /// 带动画地显示或隐藏侧栏。
@@ -162,8 +188,102 @@ impl App {
         self.panels.sidebar.motion = self
             .clock(SIDEBAR_ANIMATION)
             .map(|clock| SidebarMotion { from, clock });
+        self.panels.sidebar.hide_at = None;
         self.relayout();
         self.request_redraw();
+    }
+
+    /// 切换固定与悬浮显示；保留宽度和视图。固定时显示，悬浮时收起。
+    pub(in crate::app) fn toggle_sidebar_mode(&mut self) {
+        let floating = !self.sidebar_floating();
+        self.panels.sidebar.mode = if floating {
+            SidebarMode::Floating
+        } else {
+            SidebarMode::Docked
+        };
+        self.panels.sidebar.locked = false;
+        self.panels.sidebar.hide_at = None;
+        self.state.sidebar_floating = floating;
+        self.update_state(move |state| state.sidebar_floating = floating);
+        self.set_sidebar(!floating);
+    }
+
+    /// 快捷键切换侧栏：固定时直接开合；悬浮时按「自动 → 锁定 → 锁定隐藏 → 自动」循环。
+    ///
+    /// 快捷键负责稳定地锁定显示状态，边缘悬停只在自动模式生效。
+    pub(in crate::app) fn toggle_sidebar(&mut self) {
+        if self.sidebar_floating() {
+            let (locked, visible) = (self.panels.sidebar.locked, self.panels.sidebar.visible);
+            match (locked, visible) {
+                (false, _) => {
+                    self.panels.sidebar.locked = true;
+                    self.set_sidebar(!visible);
+                }
+                (true, true) => self.set_sidebar(false),
+                (true, false) => {
+                    self.panels.sidebar.locked = false;
+                    // 回到自动模式后按鼠标位置重新判定是否显示。
+                    let show = self.pointer_in_sidebar_edge();
+                    self.set_sidebar(show);
+                }
+            }
+        } else {
+            self.set_sidebar(!self.panels.sidebar.visible);
+            self.remember_session();
+            if self.focus.in_terminal() {
+                return;
+            }
+            let focus = match (self.panels.sidebar.visible, self.panels.sidebar.view) {
+                (true, SidebarView::Files) => Focus::Tree,
+                (true, SidebarView::Search) => Focus::GlobalQuery,
+                (true, SidebarView::Commit) => self.commit_view_focus(),
+                (false, _) => Focus::Editor,
+            };
+            self.set_focus(focus);
+        }
+    }
+
+    /// 鼠标是否位于会召唤悬浮侧栏的窗口左边缘或已展开的侧栏内。
+    pub(in crate::app) fn pointer_in_sidebar_edge(&self) -> bool {
+        let (x, y) = self.pointer.mouse;
+        x <= SIDEBAR_EDGE_HIT || (self.panels.sidebar.visible && self.layout.sidebar.contains(x, y))
+    }
+
+    /// 鼠标移动时更新悬浮侧栏的自动显示与隐藏计时。
+    pub(in crate::app) fn update_sidebar_hover(&mut self, x: f32, y: f32) {
+        if !self.sidebar_auto() {
+            return;
+        }
+        let in_side = self.panels.sidebar.visible && self.layout.sidebar.contains(x, y);
+        let in_edge = x <= SIDEBAR_EDGE_HIT;
+        if in_edge || in_side {
+            self.panels.sidebar.hide_at = None;
+            if in_edge && !self.panels.sidebar.visible {
+                self.set_sidebar(true);
+            }
+        } else if self.panels.sidebar.visible
+            && self.panels.sidebar.hide_at.is_none()
+            && !self.focus_in_sidebar()
+        {
+            self.panels.sidebar.hide_at = Some(std::time::Instant::now() + SIDEBAR_HIDE_DELAY);
+        }
+    }
+
+    /// 到期的自动隐藏计时：鼠标已离开侧栏和左边缘时收起。
+    pub(in crate::app) fn sidebar_hide_tick(
+        &mut self,
+        now: std::time::Instant,
+    ) -> Option<std::time::Instant> {
+        let due = self.panels.sidebar.hide_at?;
+        if now < due {
+            return Some(due);
+        }
+        if !self.sidebar_auto() || self.pointer_in_sidebar_edge() || self.focus_in_sidebar() {
+            self.panels.sidebar.hide_at = None;
+            return None;
+        }
+        self.set_sidebar(false);
+        None
     }
 
     /// 窗口建好时按现场恢复侧栏的开关：启动时恢复的目录在窗口创建之前打开。
@@ -395,25 +515,6 @@ impl App {
             self.panels.tree.hover_segment = segment;
             self.request_redraw();
         }
-    }
-
-    /// 通过命令或顶栏按钮切换侧栏的显示。
-    ///
-    /// 显示或隐藏时保留终端及其输入框的焦点。其他情况下，显示时焦点交给当前侧栏视图，
-    /// 隐藏时焦点回到编辑区。
-    pub(in crate::app) fn toggle_sidebar(&mut self) {
-        self.set_sidebar(!self.panels.sidebar.visible);
-        self.remember_session();
-        if self.focus.in_terminal() {
-            return;
-        }
-        let focus = match (self.panels.sidebar.visible, self.panels.sidebar.view) {
-            (true, SidebarView::Files) => Focus::Tree,
-            (true, SidebarView::Search) => Focus::GlobalQuery,
-            (true, SidebarView::Commit) => self.commit_view_focus(),
-            (false, _) => Focus::Editor,
-        };
-        self.set_focus(focus);
     }
 
     /// 侧栏中放不下的名称是否用提示框显示，而不是悬停时展开（`ui.expandLongNames`）。

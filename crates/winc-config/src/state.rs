@@ -183,6 +183,9 @@ pub struct State {
     pub recent_languages: Vec<String>,
     /// 侧栏宽度（逻辑像素）；`None` 表示没有调整过。所有视图、窗口和仓库共用，下次启动沿用。
     pub panel_width: Option<f32>,
+    /// 侧栏是否为悬浮显示（盖在编辑区上、靠边缘悬停召唤）；`false`（默认）时固定占用左侧空间。
+    /// 所有窗口共用，下次启动沿用。
+    pub sidebar_floating: bool,
     /// 各类能预览的文件打开时的显示方式：键为种类（`markdown`、`svg`、`table`），值为
     /// `"split"`（分栏）或 `"preview"`（只看预览），没有记录的种类显示源代码。记录用户最近一次
     /// 在标签栏右端为该类文件选择的方式，下次启动沿用。
@@ -656,6 +659,7 @@ impl State {
             .get("panelWidth")
             .and_then(Json::as_number)
             .map(|width| width as f32);
+        state.sidebar_floating = root.get("sidebarFloating").and_then(Json::as_bool) == Some(true);
         state.window = root
             .get("window")
             .and_then(Json::as_object)
@@ -896,6 +900,9 @@ impl State {
         }
         if let Some(width) = self.panel_width {
             fields.push(("panelWidth", Json::Number(f64::from(width))));
+        }
+        if self.sidebar_floating {
+            fields.push(("sidebarFloating", Json::Bool(true)));
         }
         if !self.preview_modes.is_empty() {
             let modes = self.preview_modes.iter();

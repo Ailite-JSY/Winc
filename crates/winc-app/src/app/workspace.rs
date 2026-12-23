@@ -44,6 +44,16 @@ pub(super) mod tree_filter;
 pub(super) mod tree_label;
 pub(super) mod watch;
 
+/// 侧栏的显示方式：固定占用左侧空间，还是悬浮盖在编辑区上。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SidebarMode {
+    /// 固定：侧栏占一列，编辑区随它变窄。
+    #[default]
+    Docked,
+    /// 悬浮：侧栏盖在编辑区上，靠边缘悬停召唤，快捷键锁定显示状态。
+    Floating,
+}
+
 /// 侧栏的界面状态：宽度、是否显示、当前视图，以及显示隐藏和切换视图的过渡。
 pub struct Sidebar {
     pub(in crate::app) width: f32,
@@ -54,6 +64,12 @@ pub struct Sidebar {
     pub(crate) view: SidebarView,
     /// 切换侧栏视图时，视图切换器中选中的一段从上一个视图滑入：记录上一个视图和动画时钟。
     pub(crate) view_slide: Option<(SidebarView, crate::app::animation::Clock)>,
+    /// 固定还是悬浮显示。
+    pub(in crate::app) mode: SidebarMode,
+    /// 悬浮时快捷键已锁定显示状态，边缘悬停不再改变；固定时不用。
+    pub(in crate::app) locked: bool,
+    /// 悬浮自动隐藏的时刻；没有等待中的隐藏时为 `None`。
+    pub(in crate::app) hide_at: Option<std::time::Instant>,
 }
 
 impl Default for Sidebar {
@@ -64,6 +80,9 @@ impl Default for Sidebar {
             motion: None,
             view: SidebarView::Files,
             view_slide: None,
+            mode: SidebarMode::Docked,
+            locked: false,
+            hide_at: None,
         }
     }
 }

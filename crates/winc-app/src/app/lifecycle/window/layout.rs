@@ -73,7 +73,9 @@ impl App {
             self.gutter_width(),
             status_height,
             self.left_end(),
+            self.sidebar_floating(),
         );
+        self.layout.sidebar_mode_button = self.sidebar_mode_button_rect();
         // 缩略图的行高取整到物理像素，行与行之间不出现半个像素的接缝；至少两个物理像素，微缩
         // 字形才有笔画可见。
         self.layout.minimap_row_height = (MINIMAP_ROW * scale).floor().max(2.0) / scale;
@@ -143,6 +145,21 @@ impl App {
         self.prepare_combined();
         // 插件按钮已按当前标签排好，插件设置页「按钮与命令」一组随之更新。
         self.refresh_plugin_shown();
+    }
+
+    /// 侧栏第二行最左端的「悬浮 / 固定」按钮；侧栏收起时不显示。
+    fn sidebar_mode_button_rect(&self) -> Rect {
+        let header = self.layout.sidebar_header;
+        if header.w <= 0.0 || self.layout.sidebar.right() <= 0.0 {
+            return Rect::default();
+        }
+        let size = BUTTON_SMALL;
+        Rect::new(
+            header.x + 8.0,
+            header.y + (header.h - size) / 2.0,
+            size,
+            size,
+        )
     }
 
     /// 在编辑区里放置随当前标签变化的部分：标签栏右端的按钮、分栏预览、合并的两侧、缩略图。

@@ -1071,6 +1071,7 @@ impl App {
             committed,
             self.hint_tick(now),
             self.touch_tick(now),
+            self.sidebar_hide_tick(now),
         ]
         .into_iter()
         .flatten()

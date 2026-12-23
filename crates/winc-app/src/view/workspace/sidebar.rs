@@ -44,6 +44,7 @@ use winc_theme::SCROLLBAR_HIT;
 ///   面板或提交视图。
 pub(in crate::view) fn draw_sidebar(app: &mut App, frame: &mut Frame<'_>) {
     panel::draw_view_tabs(app, frame);
+    draw_sidebar_mode_button(app, frame);
     if app.panels.sidebar.view != SidebarView::Files {
         app.hits.plugin_sidebar.clear();
     }
@@ -72,6 +73,23 @@ pub(in crate::view) fn draw_sidebar(app: &mut App, frame: &mut Frame<'_>) {
     draw_tree(app, frame);
     if !app.outline_docked() {
         outline::draw_outline(app, frame);
+    }
+}
+
+/// 绘制侧栏第二行最左端的「悬浮 / 固定」按钮：固定时显示为悬浮图标，悬浮时显示为固定图标。
+fn draw_sidebar_mode_button(app: &App, frame: &mut Frame<'_>) {
+    let button = app.layout.sidebar_mode_button;
+    if button.w <= 0.0 {
+        return;
+    }
+    let p = &*app.palette;
+    let hovered = app.pointer.hover == Hover::SidebarMode;
+    draw_button(frame, p, button, app.layout.sidebar, hovered, false);
+    let color = if hovered { p.text } else { p.text_muted };
+    if app.sidebar_floating() {
+        icons::panel(frame, center(button), false, color, button);
+    } else {
+        icons::float_window(frame, center(button), color, button);
     }
 }
 
@@ -173,7 +191,7 @@ impl ContextBar {
         ContextBar {
             project,
             opened,
-            left: app.layout.sidebar_header.x + 8.0,
+            left: app.layout.sidebar_mode_button.right() + 6.0,
             project_w,
             unsaved,
         }

@@ -230,6 +230,15 @@ fn button_tip(app: &App) -> Option<(Rect, String)> {
             app.layout.sidebar_button,
             winc_layout::with_key(t!("cmd-toggle-sidebar"), Some(Action::ToggleSidebar)),
         ),
+        Hover::SidebarMode => (
+            app.layout.sidebar_mode_button,
+            if app.sidebar_floating() {
+                t!("workspace-sidebar-dock")
+            } else {
+                t!("workspace-sidebar-float")
+            }
+            .to_owned(),
+        ),
         Hover::GifToggle => (
             app.hits.gif_toggle,
             if app.gif_playing()? {

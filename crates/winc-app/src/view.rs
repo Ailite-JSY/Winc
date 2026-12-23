@@ -261,7 +261,10 @@ fn draw_contents(app: &mut App, frame: &mut Frame<'_>) {
         app.begin_scrollbars();
     }
 
-    if layout.sidebar.right() > 0.0 && (!partial || frame.damaged(layout.sidebar)) {
+    if !app.sidebar_floating()
+        && layout.sidebar.right() > 0.0
+        && (!partial || frame.damaged(layout.sidebar))
+    {
         draw_sidebar(app, frame);
     }
     // 本帧没有绘制工具栏（侧栏收起或处于搜索视图）时，收起动画直接结束，不需要额外一帧。
@@ -293,6 +296,19 @@ fn draw_contents(app: &mut App, frame: &mut Frame<'_>) {
     }
     if !partial || frame.damaged(layout.git_panel) {
         git::panel::draw_git_panel(app, frame);
+    }
+    // 悬浮侧栏盖在编辑区、终端和 Git 面板之上。
+    if app.sidebar_floating()
+        && layout.sidebar.right() > 0.0
+        && (!partial || frame.damaged(layout.sidebar))
+    {
+        frame.surface(layout.sidebar, app.palette.sidebar_bg);
+        draw_sidebar(app, frame);
+        frame.round_surface_corners(
+            layout.sidebar,
+            app.island_corners(layout.sidebar),
+            app.palette.editor_bg,
+        );
     }
     // 侧栏开关和窗口按钮画在终端之上：面板在右边、最大化且侧栏收起时伸到它们下面。
     if !partial || frame.damaged(layout.top_bar) || frame.damaged(layout.sidebar) {

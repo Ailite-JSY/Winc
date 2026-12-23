@@ -26,6 +26,10 @@ impl App {
         if let Some(view) = hit(&self.sidebar_tabs(), x, y) {
             return Some(Hover::ViewTab(view));
         }
+        // 第二行最左端的「悬浮 / 固定」按钮。
+        if self.layout.sidebar_mode_button.contains(x, y) {
+            return Some(Hover::SidebarMode);
+        }
         // 第二行的项目和分支，三个视图都一样。
         if self.hits.project.contains(x, y) {
             return Some(Hover::ProjectName);
@@ -525,6 +529,10 @@ impl App {
         }
         if self.hits.project.contains(x, y) {
             self.open_project_menu();
+            return true;
+        }
+        if self.layout.sidebar_mode_button.contains(x, y) {
+            self.toggle_sidebar_mode();
             return true;
         }
 
