@@ -50,7 +50,7 @@ pub enum SidebarMode {
     /// 固定：侧栏占一列，编辑区随它变窄。
     #[default]
     Docked,
-    /// 悬浮：侧栏盖在编辑区上，靠边缘悬停召唤，快捷键锁定显示状态。
+    /// 悬浮：侧栏盖在编辑区上，靠边缘悬停召唤，鼠标离开后自动收起。
     Floating,
 }
 
@@ -66,8 +66,9 @@ pub struct Sidebar {
     pub(crate) view_slide: Option<(SidebarView, crate::app::animation::Clock)>,
     /// 固定还是悬浮显示。
     pub(in crate::app) mode: SidebarMode,
-    /// 悬浮时快捷键已锁定显示状态，边缘悬停不再改变；固定时不用。
-    pub(in crate::app) locked: bool,
+    /// 最近一次显示是否由按钮/快捷键触发：决定离开侧栏后的自动收起延迟（3 秒），
+    /// 边缘悬停触发的显示用 300 毫秒。
+    pub(in crate::app) manual: bool,
     /// 悬浮自动隐藏的时刻；没有等待中的隐藏时为 `None`。
     pub(in crate::app) hide_at: Option<std::time::Instant>,
 }
@@ -81,7 +82,7 @@ impl Default for Sidebar {
             view: SidebarView::Files,
             view_slide: None,
             mode: SidebarMode::Docked,
-            locked: false,
+            manual: false,
             hide_at: None,
         }
     }

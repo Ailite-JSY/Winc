@@ -958,7 +958,7 @@ pub(super) const VSCODE: &[PresetRow] = &[
         &["cmd+k cmd+r"],
         &["ctrl+k ctrl+r"],
     ),
-    row(ToggleSidebar, Global, &["cmd+b"], &["ctrl+b"]),
+    row(ToggleSidebar, Global, &["shift+cmd+b"], &["ctrl+shift+b"]),
     row(FocusSidebar, Global, &["cmd+0"], &["ctrl+0"]),
     row(ShowFiles, Global, &["shift+cmd+e"], &["ctrl+shift+e"]),
     row(ShowCommit, Global, &["ctrl+shift+g"], &["ctrl+shift+g"]),

@@ -11,8 +11,10 @@ use winc_layout::tree_row_slot;
 
 /// 召唤悬浮侧栏的窗口左边缘宽度（逻辑像素）。
 const SIDEBAR_EDGE_HIT: f32 = 8.0;
-/// 鼠标离开悬浮侧栏后自动收起的等待时长。
+/// 边缘悬停触发的侧栏，鼠标离开后自动收起的等待时长。
 const SIDEBAR_HIDE_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
+/// 按钮或快捷键触发的侧栏，鼠标离开后自动收起的等待时长。
+const SIDEBAR_HOLD_DELAY: std::time::Duration = std::time::Duration::from_millis(3000);
 
 /// 文件树中正在输入名字的那一行：新建文件或目录，或给已有的项改名。
 pub struct NameInput {
@@ -147,7 +149,7 @@ impl App {
     pub(crate) fn restore_sidebar_mode(&mut self) {
         self.panels.sidebar.mode = if self.state.sidebar_floating {
             self.panels.sidebar.visible = false;
-            self.panels.sidebar.locked = false;
+            self.panels.sidebar.manual = false;
             SidebarMode::Floating
         } else {
             SidebarMode::Docked
@@ -168,11 +170,6 @@ impl App {
     /// 侧栏是否悬浮显示。
     pub(crate) fn sidebar_floating(&self) -> bool {
         self.panels.sidebar.mode == SidebarMode::Floating
-    }
-
-    /// 悬浮侧栏是否由边缘悬停自动控制（快捷键未锁定）。
-    pub(crate) fn sidebar_auto(&self) -> bool {
-        self.sidebar_floating() && !self.panels.sidebar.locked
     }
 
     /// 带动画地显示或隐藏侧栏。
@@ -201,31 +198,21 @@ impl App {
         } else {
             SidebarMode::Docked
         };
-        self.panels.sidebar.locked = false;
         self.panels.sidebar.hide_at = None;
+        self.panels.sidebar.manual = false;
         self.state.sidebar_floating = floating;
         self.update_state(move |state| state.sidebar_floating = floating);
         self.set_sidebar(!floating);
     }
 
-    /// 快捷键切换侧栏：固定时直接开合；悬浮时按「自动 → 锁定 → 锁定隐藏 → 自动」循环。
-    ///
-    /// 快捷键负责稳定地锁定显示状态，边缘悬停只在自动模式生效。
+    /// 通过按钮或快捷键切换侧栏。悬浮模式下保持自动收起行为。
     pub(in crate::app) fn toggle_sidebar(&mut self) {
         if self.sidebar_floating() {
-            let (locked, visible) = (self.panels.sidebar.locked, self.panels.sidebar.visible);
-            match (locked, visible) {
-                (false, _) => {
-                    self.panels.sidebar.locked = true;
-                    self.set_sidebar(!visible);
-                }
-                (true, true) => self.set_sidebar(false),
-                (true, false) => {
-                    self.panels.sidebar.locked = false;
-                    // 回到自动模式后按鼠标位置重新判定是否显示。
-                    let show = self.pointer_in_sidebar_edge();
-                    self.set_sidebar(show);
-                }
+            let visible = !self.panels.sidebar.visible;
+            self.set_sidebar(visible);
+            if visible {
+                self.panels.sidebar.manual = true;
+                self.schedule_sidebar_hold();
             }
         } else {
             self.set_sidebar(!self.panels.sidebar.visible);
@@ -243,29 +230,39 @@ impl App {
         }
     }
 
-    /// 鼠标是否位于会召唤悬浮侧栏的窗口左边缘或已展开的侧栏内。
-    pub(in crate::app) fn pointer_in_sidebar_edge(&self) -> bool {
+    /// 手动显示侧栏后启动宽限计时：鼠标已进入侧栏则保持，否则按 `SIDEBAR_HOLD_DELAY` 收起。
+    fn schedule_sidebar_hold(&mut self) {
         let (x, y) = self.pointer.mouse;
-        x <= SIDEBAR_EDGE_HIT || (self.panels.sidebar.visible && self.layout.sidebar.contains(x, y))
+        if self.layout.sidebar.contains(x, y) || self.focus_in_sidebar() {
+            self.panels.sidebar.hide_at = None;
+        } else {
+            self.panels.sidebar.hide_at = Some(std::time::Instant::now() + SIDEBAR_HOLD_DELAY);
+        }
     }
 
     /// 鼠标移动时更新悬浮侧栏的自动显示与隐藏计时。
     pub(in crate::app) fn update_sidebar_hover(&mut self, x: f32, y: f32) {
-        if !self.sidebar_auto() {
+        if !self.sidebar_floating() {
             return;
         }
         let in_side = self.panels.sidebar.visible && self.layout.sidebar.contains(x, y);
         let in_edge = x <= SIDEBAR_EDGE_HIT;
-        if in_edge || in_side {
+        if in_edge && !self.panels.sidebar.visible {
+            self.set_sidebar(true);
+            self.panels.sidebar.manual = false;
+        }
+        if in_side || (in_edge && !self.panels.sidebar.manual) {
             self.panels.sidebar.hide_at = None;
-            if in_edge && !self.panels.sidebar.visible {
-                self.set_sidebar(true);
-            }
         } else if self.panels.sidebar.visible
             && self.panels.sidebar.hide_at.is_none()
             && !self.focus_in_sidebar()
         {
-            self.panels.sidebar.hide_at = Some(std::time::Instant::now() + SIDEBAR_HIDE_DELAY);
+            let delay = if self.panels.sidebar.manual {
+                SIDEBAR_HOLD_DELAY
+            } else {
+                SIDEBAR_HIDE_DELAY
+            };
+            self.panels.sidebar.hide_at = Some(std::time::Instant::now() + delay);
         }
     }
 
@@ -278,7 +275,14 @@ impl App {
         if now < due {
             return Some(due);
         }
-        if !self.sidebar_auto() || self.pointer_in_sidebar_edge() || self.focus_in_sidebar() {
+        let (x, y) = self.pointer.mouse;
+        let in_side = self.layout.sidebar.contains(x, y);
+        let in_edge = x <= SIDEBAR_EDGE_HIT;
+        if !self.sidebar_floating()
+            || in_side
+            || (in_edge && !self.panels.sidebar.manual)
+            || self.focus_in_sidebar()
+        {
             self.panels.sidebar.hide_at = None;
             return None;
         }
