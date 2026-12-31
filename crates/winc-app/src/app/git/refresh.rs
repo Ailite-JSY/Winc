@@ -29,6 +29,7 @@ impl App {
             || !visible
             || idle
             || disconnected
+            || self.git.status_stalled
             || self.git.running.is_some()
             || self.git_watched()
         {

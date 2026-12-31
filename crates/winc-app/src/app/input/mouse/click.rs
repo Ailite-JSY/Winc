@@ -298,7 +298,7 @@ impl App {
         }
 
         // 终端网格上的中键、右键：程序要了鼠标时上报给它（左键在下面按部件分发时处理）。网格被
-        // 辅助栏的「搜索」标签、在文件中查找的对话框等部件遮挡时不上报。
+        // 辅助栏的「搜索」标签、在文件中查找的对话框、悬浮侧栏等部件遮挡时不上报。
         if matches!(button, MouseButton::Middle | MouseButton::Right)
             && !self.settings.open
             && !self.overlays.has_dialog()
@@ -307,6 +307,9 @@ impl App {
                 .terminal_find_bar()
                 .is_some_and(|bar| bar.contains(x, y))
             && !self.blocks_context_menu(x, y)
+            && !(self.sidebar_floating()
+                && self.panels.sidebar.visible
+                && self.layout.sidebar.contains(x, y))
             && self
                 .terminal
                 .tab()

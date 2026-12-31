@@ -93,6 +93,11 @@ const COMMIT_TIMEOUT: Duration = Duration::from_secs(600);
 ///
 /// 网络慢、hooks 需要运行测试或格式检查时耗时较长。
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(600);
+/// 后台无人值守获取的最长运行时间（60 秒）。
+///
+/// 定时获取只在后台刷新分支差异，不需要像手动同步那样等待大仓库下载；超时视为网络或服务
+/// 失去响应，停止自动获取直到用户手动刷新。
+const UNATTENDED_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 /// 决定 `git` 作用于哪个仓库、暂存区和对象库的环境变量，运行 `git` 时不从环境继承。
 ///
 /// 列表取自 `git rev-parse --local-env-vars`，其中的 `GIT_CONFIG_PARAMETERS`、`GIT_CONFIG_COUNT`
@@ -664,6 +669,54 @@ impl std::fmt::Display for Unavailable {
     }
 }
 
+/// 一次 `git` 命令失败的原因，区分「暂时超时」以便界面静默降级。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitFailure {
+    /// 超过时限，属于暂时性失败（网络慢、磁盘慢等），可以静默重试或保留旧状态。
+    TimedOut,
+    /// 其他失败，附用户可读的原因。
+    Failed(String),
+}
+
+impl std::fmt::Display for GitFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GitFailure::TimedOut => f.write_str(&describe(&RunError::Timeout)),
+            GitFailure::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<GitFailure> for String {
+    fn from(failure: GitFailure) -> Self {
+        failure.to_string()
+    }
+}
+
+/// [`Git::status`] 失败的原因：区分「暂时超时」和「没有可用的 `git`」，供界面静默降级。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusError {
+    /// 没有可用的 `git`（见 [`Unavailable`]）。
+    Unavailable(Unavailable),
+    /// 其他失败（含超时），见 [`GitFailure`]。
+    Git(GitFailure),
+}
+
+impl std::fmt::Display for StatusError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StatusError::Unavailable(unavailable) => unavailable.fmt(f),
+            StatusError::Git(failure) => failure.fmt(f),
+        }
+    }
+}
+
+impl From<StatusError> for String {
+    fn from(error: StatusError) -> Self {
+        error.to_string()
+    }
+}
+
 /// 系统里可用的 `git`。
 #[derive(Debug, Clone)]
 pub struct Git {
@@ -723,11 +776,13 @@ impl Git {
     /// # Errors
     ///
     /// `git` 运行失败、超时、被取消或者输出读不懂时返回原因。
-    pub fn status(&self, root: &Path, cancel: &Cancel) -> Result<Status, String> {
+    pub fn status(&self, root: &Path, cancel: &Cancel) -> Result<Status, StatusError> {
         if !self.reaches(root) {
-            return Err(Unavailable::NotInstalled.to_string());
+            return Err(StatusError::Unavailable(Unavailable::NotInstalled));
         }
-        let (_, email) = self.inspect_with(root, cancel)?;
+        let (_, email) = self
+            .inspect_with(root, cancel)
+            .map_err(|e| StatusError::Git(GitFailure::Failed(e)))?;
         let mut command = self.command(root);
         // 包装程序跨系统转发时可能丢失 GIT_OPTIONAL_LOCKS。避免后台查询写回索引触发下一次刷新。
         command.args([
@@ -749,11 +804,16 @@ impl Git {
             let operation = dir.as_deref().and_then(Operation::detect);
             (dir, operation)
         };
-        let run = || self.run(&mut command, STATUS_TIMEOUT, cancel);
+        let run = || match self.run_kind(&mut command, STATUS_TIMEOUT, cancel) {
+            Ok(stdout) => Ok(stdout),
+            Err(GitFailure::TimedOut) => Err(StatusError::Git(GitFailure::TimedOut)),
+            Err(GitFailure::Failed(message)) => Err(StatusError::Git(GitFailure::Failed(message))),
+        };
         let remote = winc_backend::is_remote(root);
         let ((dir, operation), stdout) = crate::background::both(remote, marks, run);
-        let mut status = parse_status(&stdout?, root)
-            .ok_or_else(|| winc_i18n::t!("git-status-unreadable").to_owned())?;
+        let mut status = parse_status(&stdout?, root).ok_or_else(|| {
+            StatusError::Git(GitFailure::Failed(winc_i18n::t!("git-status-unreadable").to_owned()))
+        })?;
         if operation == Some(Operation::Rebase) {
             status.progress = dir.as_deref().and_then(rebase_progress);
         }
@@ -932,15 +992,22 @@ impl Git {
     /// # Errors
     ///
     /// 同 [`Git::operate`]。
-    pub fn fetch_unattended(&self, root: &Path) -> Result<String, String> {
-        self.require_trust(root)?;
+    pub fn fetch_unattended(&self, root: &Path) -> Result<String, GitFailure> {
+        self.require_trust(root).map_err(GitFailure::Failed)?;
         let args = ["fetch", "--all", "--prune"];
-        self.run_prepared(root, &args, Vec::new(), OPERATION_TIMEOUT, |command| {
-            command
-                .env("GIT_ASKPASS", "false")
-                .env("SSH_ASKPASS", "false")
-                .env("SSH_ASKPASS_REQUIRE", "force");
-        })
+        self.run_controlled_kind(
+            root,
+            &args,
+            Vec::new(),
+            UNATTENDED_FETCH_TIMEOUT,
+            |command| {
+                command
+                    .env("GIT_ASKPASS", "false")
+                    .env("SSH_ASKPASS", "false")
+                    .env("SSH_ASKPASS_REQUIRE", "force");
+            },
+            Control::default(),
+        )
     }
 
     /// 把 `paths` 的当前状态加入暂存区（`git add --all`），已删除的文件记为删除。
@@ -1038,6 +1105,20 @@ impl Git {
         prepare: impl FnOnce(&mut Command),
         control: Control,
     ) -> Result<String, String> {
+        self.run_controlled_kind(root, args, input, timeout, prepare, control)
+            .map_err(Into::into)
+    }
+
+    /// 同 [`Git::run_controlled`]，但保留超时种类，供 [`Git::fetch_unattended`] 判断是否挂起。
+    fn run_controlled_kind<S: AsRef<OsStr>>(
+        &self,
+        root: &Path,
+        args: &[S],
+        input: Vec<u8>,
+        timeout: Duration,
+        prepare: impl FnOnce(&mut Command),
+        control: Control,
+    ) -> Result<String, GitFailure> {
         let mut command = self.command(root);
         self.ask_through(root, &mut command);
         // 本机的 `git`（不是远端主机和 WSL 里的）在联网的命令上跟随系统的代理设置；暂存、提交
@@ -1073,13 +1154,17 @@ impl Git {
                 if output.status.success() {
                     Ok(summary(&text))
                 } else {
-                    Err(failure(&text))
+                    Err(GitFailure::Failed(failure(&text)))
                 }
             }
             Err(e) => {
                 let reason = describe(&e);
                 output::finish(&live, None, reason.as_bytes());
-                Err(reason)
+                if matches!(e, RunError::Timeout) {
+                    Err(GitFailure::TimedOut)
+                } else {
+                    Err(GitFailure::Failed(reason))
+                }
             }
         }
     }
@@ -1287,11 +1372,22 @@ impl Git {
         timeout: Duration,
         cancel: &Cancel,
     ) -> Result<Vec<u8>, String> {
+        self.run_kind(command, timeout, cancel).map_err(Into::into)
+    }
+
+    /// 同 [`Git::run`]，但保留超时种类，供 [`Git::status`] 判断是否静默降级。
+    fn run_kind(
+        &self,
+        command: &mut Command,
+        timeout: Duration,
+        cancel: &Cancel,
+    ) -> Result<Vec<u8>, GitFailure> {
         command.stderr(Stdio::piped());
         match process::run(command, Vec::new(), timeout, cancel) {
             Ok(output) if output.status.success() => Ok(output.stdout),
-            Ok(output) => Err(failure(&output.stderr)),
-            Err(e) => Err(describe(&e)),
+            Ok(output) => Err(GitFailure::Failed(failure(&output.stderr))),
+            Err(RunError::Timeout) => Err(GitFailure::TimedOut),
+            Err(e) => Err(GitFailure::Failed(describe(&e))),
         }
     }
 }

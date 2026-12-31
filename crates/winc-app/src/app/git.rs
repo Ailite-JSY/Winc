@@ -120,6 +120,8 @@ struct Outcome {
     status: Result<Status, String>,
     /// 失败的原因是否为没有可用的 `git`。
     missing: bool,
+    /// 失败的原因是否为超时：超时是暂时性失败，保留上一次的状态静默降级，不提示。
+    timed_out: bool,
     /// 分支、储藏与工作树列表。
     ///
     /// 状态读取失败，或本次只刷新状态（[`App::git_refresh_status`]）时不读取。
@@ -337,6 +339,8 @@ pub(crate) struct GitState {
     pub problem: Option<String>,
     /// `problem` 是否为没有可用的 `git`：这时提交视图不写「点击刷新按钮重试」。
     pub missing: bool,
+    /// 上一次状态刷新是否因超时失败：超时后停止定时补查，手动刷新后重试并清除。
+    pub status_stalled: bool,
     /// 状态的版本号，每更新一次加 1；提交视图据此判断绘制时记录的行是否仍然有效。
     pub generation: u64,
     /// 分支、标签、最近分支或折叠目录的版本号，变动时加 1；日志分支面板据此命中缓存。
@@ -480,6 +484,7 @@ impl Default for GitState {
             home: None,
             problem: None,
             missing: false,
+            status_stalled: false,
             generation: 0,
             refs_version: 0,
             decorations: HashMap::new(),
@@ -602,6 +607,7 @@ impl GitState {
         self.authors_for = None;
         self.problem = None;
         self.missing = false;
+        self.status_stalled = false;
         self.generation += 1;
         self.decorations.clear();
         self.ignored_paths.clear();
@@ -747,16 +753,22 @@ impl App {
             let usable = |git: Git| git.reaches(&root).then_some(git);
             let tool = tool.and_then(|git| usable(git).ok_or(Unavailable::NotInstalled));
             let missing = tool.is_err();
-            let (status, refs) = match &tool {
-                Err(e) => (Err(e.to_string()), None),
+            let (status, timed_out, refs) = match &tool {
+                Err(e) => (Err(e.to_string()), false, None),
                 Ok(git) => {
                     let (root, cancel) = (&root, &cancel);
                     if read_config {
                         git.invalidate_inspection(root);
                     }
                     // 先读状态：其中对仓库配置的检查结果会被记住，随后同时进行的各项直接使用，
-                    // 不各自再检查一遍。
-                    let status = git.status(root, cancel);
+                    // 不各自再检查一遍。超时是暂时性失败，保留上一次状态静默降级。
+                    let (status, timed_out) = match git.status(root, cancel) {
+                        Ok(status) => (Ok(status), false),
+                        Err(winc_editor::git::StatusError::Git(
+                            winc_editor::git::GitFailure::TimedOut,
+                        )) => (Err(String::new()), true),
+                        Err(e) => (Err(e.to_string()), false),
+                    };
                     let refs = status.as_ref().ok().and_then(|status_ok| {
                         let branch_changed = prev_head != status_ok.head;
                         let identity_changed = my_email != status_ok.user_email;
@@ -780,13 +792,14 @@ impl App {
                             read_authors,
                         ))
                     });
-                    (status, refs)
+                    (status, timed_out, refs)
                 }
             };
             let _ = sender.send(Outcome {
                 root,
                 status,
                 missing,
+                timed_out,
                 refs,
             });
         });
@@ -979,6 +992,7 @@ impl App {
                     }
                     self.git.problem = None;
                     self.git.missing = false;
+                    self.git.status_stalled = false;
                     self.fetch_last_commit();
                     refreshed = true;
                     if had_refs {
@@ -999,10 +1013,17 @@ impl App {
                     }
                 }
                 Err(e) => {
-                    self.git.status = None;
-                    self.git.decorations.clear();
-                    self.git.problem = Some(e);
-                    self.git.missing = outcome.missing;
+                    if outcome.timed_out {
+                        // 暂时超时：保留上一次读到的状态，静默降级，不提示；停止定时补查，
+                        // 用户手动刷新后再重试。
+                        self.git.status_stalled = true;
+                        self.git.missing = false;
+                    } else {
+                        self.git.status = None;
+                        self.git.decorations.clear();
+                        self.git.problem = Some(e);
+                        self.git.missing = outcome.missing;
+                    }
                     self.start_waiting_logs();
                 }
             }

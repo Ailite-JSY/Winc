@@ -69,6 +69,8 @@ pub struct Sidebar {
     /// 最近一次显示是否由按钮/快捷键触发：决定离开侧栏后的自动收起延迟（3 秒），
     /// 边缘悬停触发的显示用 300 毫秒。
     pub(in crate::app) manual: bool,
+    /// 手动显示后鼠标是否已进入侧栏：进入后再离开用 300 毫秒收起，一直未进入用 3 秒。
+    pub(in crate::app) entered: bool,
     /// 悬浮自动隐藏的时刻；没有等待中的隐藏时为 `None`。
     pub(in crate::app) hide_at: Option<std::time::Instant>,
 }
@@ -83,6 +85,7 @@ impl Default for Sidebar {
             view_slide: None,
             mode: SidebarMode::Docked,
             manual: false,
+            entered: false,
             hide_at: None,
         }
     }

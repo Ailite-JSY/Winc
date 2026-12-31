@@ -23,6 +23,10 @@ pub(crate) struct AutoFetch {
     running: bool,
     /// 后台的获取结束时置位，界面线程据此重新读取分支（见 [`App::take_auto_fetch`]）。
     done: Arc<AtomicBool>,
+    /// 后台的获取是否超时结束；超时后停止定时获取，用户手动刷新后再恢复。
+    timed_out: Arc<AtomicBool>,
+    /// 是否已因超时挂起定时获取（见 [`App::auto_fetch_tick`]）；手动刷新时由提交视图清除。
+    pub(crate) suspended: bool,
 }
 
 impl App {
@@ -31,11 +35,12 @@ impl App {
     /// 开启后的第一个周期立即获取一次：打开仓库时分支行上的差异就是新的。
     pub(in crate::app) fn auto_fetch_tick(&mut self, now: Instant) -> Option<Instant> {
         let on = self.config.git_auto_fetch == Some(true) && self.git_enabled();
+        // 超时挂起后不再定时获取，等用户手动刷新。
         let Some(root) = self
             .git
             .root
             .clone()
-            .filter(|_| on && !self.git.remotes.is_empty())
+            .filter(|_| on && !self.git.auto_fetch.suspended && !self.git.remotes.is_empty())
         else {
             self.git.auto_fetch.next = None;
             return None;
@@ -51,6 +56,7 @@ impl App {
         }
         self.git.auto_fetch.running = true;
         let done = Arc::clone(&self.git.auto_fetch.done);
+        let timed_out = Arc::clone(&self.git.auto_fetch.timed_out);
         let remember = self.config.git_remember_credentials != Some(false)
             && winc_editor::git::runs_here(&root);
         self.spawn_git(UserEvent::GitStatus, move |tool| {
@@ -58,7 +64,10 @@ impl App {
                 // 端点只提供已保存的凭据，在获取结束时关闭。
                 let listener = super::question::listen_unattended(remember);
                 let askpass = listener.as_ref().and_then(Listener::askpass);
-                let _ = git.with_askpass(askpass).fetch_unattended(&root);
+                let result = git.with_askpass(askpass).fetch_unattended(&root);
+                if matches!(result, Err(winc_editor::git::GitFailure::TimedOut)) {
+                    timed_out.store(true, Ordering::Release);
+                }
             }
             done.store(true, Ordering::Release);
         });
@@ -66,12 +75,16 @@ impl App {
         self.git.auto_fetch.next
     }
 
-    /// 后台的获取结束了：重新读取状态和分支，与上游的差异随之更新。
+    /// 后台的获取结束了：重新读取状态和分支，与上游的差异随之更新；超时则挂起定时获取。
     pub(in crate::app) fn take_auto_fetch(&mut self) {
         if !self.git.auto_fetch.done.swap(false, Ordering::AcqRel) {
             return;
         }
         self.git.auto_fetch.running = false;
+        if self.git.auto_fetch.timed_out.swap(false, Ordering::AcqRel) {
+            self.git.auto_fetch.suspended = true;
+            self.git.auto_fetch.next = None;
+        }
         self.git_refresh();
     }
 }

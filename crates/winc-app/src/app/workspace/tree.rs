@@ -11,9 +11,9 @@ use winc_layout::tree_row_slot;
 
 /// 召唤悬浮侧栏的窗口左边缘宽度（逻辑像素）。
 const SIDEBAR_EDGE_HIT: f32 = 8.0;
-/// 边缘悬停触发的侧栏，鼠标离开后自动收起的等待时长。
+/// 边缘悬停触发的侧栏、以及手动显示后鼠标进入又离开的收起等待时长。
 const SIDEBAR_HIDE_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
-/// 按钮或快捷键触发的侧栏，鼠标离开后自动收起的等待时长。
+/// 按钮或快捷键触发的侧栏，鼠标一直未进入侧栏时的收起等待时长。
 const SIDEBAR_HOLD_DELAY: std::time::Duration = std::time::Duration::from_millis(3000);
 
 /// 文件树中正在输入名字的那一行：新建文件或目录，或给已有的项改名。
@@ -150,6 +150,7 @@ impl App {
         self.panels.sidebar.mode = if self.state.sidebar_floating {
             self.panels.sidebar.visible = false;
             self.panels.sidebar.manual = false;
+            self.panels.sidebar.entered = false;
             SidebarMode::Floating
         } else {
             SidebarMode::Docked
@@ -200,6 +201,7 @@ impl App {
         };
         self.panels.sidebar.hide_at = None;
         self.panels.sidebar.manual = false;
+        self.panels.sidebar.entered = false;
         self.state.sidebar_floating = floating;
         self.update_state(move |state| state.sidebar_floating = floating);
         self.set_sidebar(!floating);
@@ -212,6 +214,7 @@ impl App {
             self.set_sidebar(visible);
             if visible {
                 self.panels.sidebar.manual = true;
+                self.panels.sidebar.entered = false;
                 self.schedule_sidebar_hold();
             }
         } else {
@@ -233,7 +236,10 @@ impl App {
     /// 手动显示侧栏后启动宽限计时：鼠标已进入侧栏则保持，否则按 `SIDEBAR_HOLD_DELAY` 收起。
     fn schedule_sidebar_hold(&mut self) {
         let (x, y) = self.pointer.mouse;
-        if self.layout.sidebar.contains(x, y) || self.focus_in_sidebar() {
+        if self.layout.sidebar.contains(x, y) {
+            self.panels.sidebar.entered = true;
+            self.panels.sidebar.hide_at = None;
+        } else if self.focus_in_sidebar() {
             self.panels.sidebar.hide_at = None;
         } else {
             self.panels.sidebar.hide_at = Some(std::time::Instant::now() + SIDEBAR_HOLD_DELAY);
@@ -251,13 +257,16 @@ impl App {
             self.set_sidebar(true);
             self.panels.sidebar.manual = false;
         }
-        if in_side || (in_edge && !self.panels.sidebar.manual) {
+        if in_side {
+            self.panels.sidebar.hide_at = None;
+            self.panels.sidebar.entered = true;
+        } else if in_edge && !self.panels.sidebar.manual {
             self.panels.sidebar.hide_at = None;
         } else if self.panels.sidebar.visible
             && self.panels.sidebar.hide_at.is_none()
             && !self.focus_in_sidebar()
         {
-            let delay = if self.panels.sidebar.manual {
+            let delay = if self.panels.sidebar.manual && !self.panels.sidebar.entered {
                 SIDEBAR_HOLD_DELAY
             } else {
                 SIDEBAR_HIDE_DELAY

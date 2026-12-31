@@ -453,6 +453,11 @@ impl App {
         if let Some(control) = self.window_control_at(x, y) {
             return Target::WindowControl(control);
         }
+        // 悬浮侧栏盖在编辑区、终端和 Git 面板之上（见 `draw_contents` 的绘制顺序）：侧栏可见且
+        // 鼠标在侧栏卡片内时，先按侧栏部件判定；卡片其余区域遮挡下方的部件，不再往下判定。
+        if self.sidebar_floating() && self.panels.sidebar.visible && l.sidebar.contains(x, y) {
+            return self.floating_sidebar_target(x, y).unwrap_or(Target::Blocked);
+        }
         // 最大化的 Git 面板盖住了编辑区：编辑区里的补全、选区工具、改动卡片和冲突按钮在面板下面，
         // 不响应；提示条、快速打开面板和查找对话框仍在面板上面。
         let under_panel = self.git.panel.full && self.in_git_panel(x, y);
@@ -888,6 +893,40 @@ impl App {
             return Target::Editor;
         }
         Target::None
+    }
+
+    /// 悬浮侧栏可见时，`(x, y)` 处的侧栏部件；不在任何部件上时返回 `None`。
+    ///
+    /// 判断顺序与侧栏的绘制层次相反（侧栏开关最上，其次顶部切换按钮、工具栏、搜索框、文件树），
+    /// 复用 `target_at` 主体里侧栏相关的判定，只是整体提前到编辑区部件之前。
+    fn floating_sidebar_target(&self, x: f32, y: f32) -> Option<Target> {
+        // 侧栏开关画在悬浮侧栏之上，先判定。
+        if self.layout.sidebar_button.contains(x, y) {
+            return Some(Target::SidebarButton);
+        }
+        if self.hits.tree_more.is_some_and(|more| more.contains(x, y)) {
+            return Some(Target::TreeMore);
+        }
+        // 侧栏顶部切换按钮、悬浮/固定按钮、项目名、大纲、提交视图、搜索面板。
+        if let Some(hover) = self.panel_hover_at(x, y) {
+            return Some(Target::Panel(hover));
+        }
+        if self.layout.search.contains(x, y) {
+            return Some(Target::Search);
+        }
+        if self.on_sidebar_splitter(x, y) {
+            return Some(Target::Splitter);
+        }
+        if let Some(tool) = hit(&self.hits.tree_tools, x, y) {
+            return Some(Target::TreeTool(tool));
+        }
+        if self.layout.tree_filter.contains(x, y) {
+            return Some(Target::TreeFilter);
+        }
+        if self.layout.tree.contains(x, y) || self.in_tree_overflow(x, y) {
+            return Some(Target::Tree(self.tree_row_at(y)));
+        }
+        None
     }
 
     /// 鼠标在结果列表 `bar` 的滚动条上时返回它，见 [`Self::list_scrollbar_grab`]。

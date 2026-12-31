@@ -106,6 +106,9 @@ impl App {
             CommitTarget::Log => self.git_show_log(),
             CommitTarget::Refresh => {
                 self.git.commit.refreshed = Some(Instant::now());
+                // 手动刷新：状态超时挂起和定时获取超时挂起都恢复，随即重试。
+                self.git.status_stalled = false;
+                self.git.auto_fetch.suspended = false;
                 self.git_refresh();
             }
             CommitTarget::CollapseAll => self.set_all_commit_collapsed(true),
